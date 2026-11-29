@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import NanyinKit
 import Observation
 
 /// User-configurable playback, cache, and diagnostics settings shown in the
@@ -32,6 +33,14 @@ final class PlaybackSettings {
         }
     }
 
+    var metadataLanguage: MetadataLanguage {
+        didSet {
+            guard metadataLanguage != oldValue else { return }
+            UserDefaults.standard.set(metadataLanguage.rawValue, forKey: Self.metadataLanguageKey)
+            onMetadataLanguageChanged()
+        }
+    }
+
     /// Draft Connect device name edited in Settings; applied explicitly via
     /// `applyDeviceName()` so typing doesn't reconnect on every keystroke.
     var deviceNameDraft: String
@@ -46,6 +55,9 @@ final class PlaybackSettings {
     /// Fired when bitrate, volume normalization, or device name changes so an
     /// active playback session reconnects with the new settings.
     var onPlaybackConfigChanged: () -> Void = {}
+    /// Fired when the preferred metadata language changes so Web API, spclient,
+    /// open pages, queue, and Now Playing refresh without reconnecting playback.
+    var onMetadataLanguageChanged: () -> Void = {}
     /// Fired when the user clears caches so auxiliary caches (e.g. lyrics) clear too.
     var onCacheCleared: () -> Void = {}
 
@@ -53,6 +65,11 @@ final class PlaybackSettings {
     private static let qualityKey = "PlaybackAudioBitrate"
     private static let normalizeKey = "PlaybackNormalizeVolume"
     private static let deviceNameKey = "ConnectDeviceName"
+    private static let metadataLanguageKey = "MetadataLanguage"
+
+    var effectiveAcceptLanguage: String {
+        metadataLanguage.acceptLanguageHeader()
+    }
 
     static var defaultDeviceName: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "Nanyin"
@@ -76,6 +93,8 @@ final class PlaybackSettings {
         let savedQuality = UserDefaults.standard.object(forKey: Self.qualityKey) as? Int
         audioQuality = savedQuality.flatMap(AudioQuality.init(rawValue:)) ?? .high
         normalizeVolume = UserDefaults.standard.bool(forKey: Self.normalizeKey)
+        let savedLanguage = UserDefaults.standard.string(forKey: Self.metadataLanguageKey)
+        metadataLanguage = savedLanguage.flatMap(MetadataLanguage.init(rawValue:)) ?? .system
         let savedName = UserDefaults.standard.string(forKey: Self.deviceNameKey) ?? ""
         let clean = Self.sanitize(savedName)
         appliedDeviceName = clean

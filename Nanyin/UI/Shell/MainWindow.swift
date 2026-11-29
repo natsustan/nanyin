@@ -214,12 +214,12 @@ private struct RouteView: View {
             StarredPage(list: list)
         case (.playlist(let id), .tracks(let list)?):
             PlaylistPage(playlist: app.library.playlist(id), list: list)
-                .id(id)
+                .id("\(id)-\(app.library.contentVersion)")
         case (_, .album(let detail)?):
             AlbumPage(detail: detail)
         case (_, .artist(let detail)?):
             ArtistPage(detail: detail)
-                .id(detail.artistID)
+                .id("\(detail.artistID)-\(app.library.contentVersion)")
         case (.search(let query), .search(let results)?):
             SearchPage(query: query, results: results)
         default:

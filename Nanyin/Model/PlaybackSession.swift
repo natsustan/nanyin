@@ -52,6 +52,7 @@ final class PlaybackSession {
     private var policy = ReconnectPolicy()
     private var expectedUsername: String?
     private var proxyURL: String?
+    private var connectedAcceptLanguage: String?
     private var retryTask: Task<Void, Never>?
     private var settingsReconnectTask: Task<Void, Never>?
     /// The core kept a dropped session's song playing for the next one.
@@ -105,6 +106,14 @@ final class PlaybackSession {
             }
         case .notSetUp, .authorizing, .needsAuthorization:
             break
+        }
+    }
+
+    /// Updates `Accept-Language` on the live session without reconnecting.
+    func updateMetadataLanguage(_ acceptLanguage: String) {
+        guard state == .ready else { return }
+        if engine?.send(.setLanguage(acceptLanguage)) == true {
+            connectedAcceptLanguage = acceptLanguage
         }
     }
 
@@ -208,6 +217,7 @@ final class PlaybackSession {
         settingsReconnectTask?.cancel()
         carrying = false
         engine?.disconnect()
+        connectedAcceptLanguage = nil
         saveCredentials(nil)
         expectedUsername = nil
         state = .notSetUp
@@ -328,6 +338,8 @@ final class PlaybackSession {
         retryTask?.cancel()
         settingsReconnectTask?.cancel()
         state = .connecting
+        let acceptLanguage = settings.effectiveAcceptLanguage
+        connectedAcceptLanguage = acceptLanguage
         engine.connect(CoreConfig(
             deviceID: Self.deviceID,
             deviceName: settings.effectiveDeviceName,
@@ -338,7 +350,8 @@ final class PlaybackSession {
             audioCacheLimit: 1 << 30,
             proxy: proxyURL,
             bitrate: UInt16(settings.audioQuality.rawValue),
-            normalisation: settings.normalizeVolume
+            normalisation: settings.normalizeVolume,
+            acceptLanguage: acceptLanguage
         ))
     }
 
@@ -375,6 +388,10 @@ final class PlaybackSession {
             if let credentials { saveCredentials(credentials) }
             policy.connected()
             state = .ready
+            let currentLanguage = settings.effectiveAcceptLanguage
+            if connectedAcceptLanguage != currentLanguage {
+                updateMetadataLanguage(currentLanguage)
+            }
         case .connectFailed(let reason, let message):
             switch reason {
             case .authRejected:

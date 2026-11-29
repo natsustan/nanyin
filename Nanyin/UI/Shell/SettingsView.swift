@@ -39,7 +39,7 @@ struct SettingsView: View {
             }
             .background(Theme.content)
         }
-        .frame(width: 470, height: 340)
+        .frame(width: 470, height: 420)
         .preferredColorScheme(.dark)
         .onAppear { app.settings.refreshCacheSize() }
         .onDisappear {
@@ -99,6 +99,33 @@ struct SettingsView: View {
                 }
                 .toggleStyle(.checkbox)
                 sectionNote("Keep loudness more consistent across albums and playlists.")
+            }
+
+            Divider().overlay(Theme.divider)
+
+            VStack(alignment: .leading, spacing: 6) {
+                sectionHeading("Metadata Language")
+                Menu {
+                    ForEach(MetadataLanguage.allCases) { option in
+                        Button {
+                            settings.metadataLanguage = option
+                        } label: {
+                            let title = option.displayLabel()
+                            Text(settings.metadataLanguage == option ? "✓ \(title)" : title)
+                        }
+                    }
+                } label: {
+                    Text("\(settings.metadataLanguage.displayLabel()) ▾")
+                        .font(AquaFont.bold(11))
+                }
+                .menuStyle(.button)
+                .buttonStyle(GraphiteActionButtonStyle())
+                .fixedSize()
+                sectionNote(
+                    settings.metadataLanguage == .system
+                        ? "Follows macOS preferred languages (\(settings.metadataLanguage.primaryTag())). Applied across lists, playback, and the queue."
+                        : "Requests track, artist, and album names in \(settings.metadataLanguage.label) across lists, playback, and the queue."
+                )
             }
 
             Divider().overlay(Theme.divider)

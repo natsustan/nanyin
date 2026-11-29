@@ -26,6 +26,16 @@ extension Route {
         }
     }
 
+    /// The `spotify:<kind>:<id>` URI for album, artist, or playlist routes.
+    var spotifyURI: String? {
+        switch self {
+        case .album(let id): "spotify:album:\(id)"
+        case .artist(let id): "spotify:artist:\(id)"
+        case .playlist(let id): "spotify:playlist:\(id)"
+        default: nil
+        }
+    }
+
     /// The open.spotify.com address of a `spotify:kind:id` URI.
     static func webLink(for uri: String) -> String {
         guard let (kind, id) = parse(uri) else { return uri }

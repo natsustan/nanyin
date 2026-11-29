@@ -12,7 +12,7 @@ enum CoreEvent: Decodable, Equatable {
     /// The new session could not pick up the song a dropped one left
     /// playing; it has stopped.
     case resumeFailed
-    case trackChanged(CoreTrack)
+    case trackChanged(CoreTrack, provisional: Bool = false)
     case loading(uri: String, positionMs: Int)
     case playing(uri: String, positionMs: Int)
     case position(uri: String, positionMs: Int)
@@ -32,7 +32,7 @@ enum CoreEvent: Decodable, Equatable {
     }
 
     private enum Key: String, CodingKey {
-        case type, username, credentials, reason, message, track, uri, resuming
+        case type, username, credentials, reason, message, track, provisional, uri, resuming
         case positionMs = "position_ms"
         case volume, on, context, tracks
         case contextURI = "context_uri"
@@ -56,7 +56,11 @@ enum CoreEvent: Decodable, Equatable {
         case "session_ended": self = .sessionEnded(resuming: (try? c.decode(Bool.self, forKey: .resuming)) ?? false)
         case "deactivated": self = .deactivated
         case "resume_failed": self = .resumeFailed
-        case "track_changed": self = .trackChanged(try c.decode(CoreTrack.self, forKey: .track))
+        case "track_changed":
+            self = .trackChanged(
+                try c.decode(CoreTrack.self, forKey: .track),
+                provisional: (try? c.decode(Bool.self, forKey: .provisional)) ?? false
+            )
         case "loading": self = .loading(uri: try uri(), positionMs: try position())
         case "playing": self = .playing(uri: try uri(), positionMs: try position())
         case "position": self = .position(uri: try uri(), positionMs: try position())
@@ -252,6 +256,7 @@ enum CoreCommand: Encodable, Equatable {
     case addToQueue(uri: String)
     case clearQueue
     case transfer
+    case setLanguage(String?)
     case load(Load)
 
     struct Load: Encodable, Equatable {
@@ -275,6 +280,7 @@ enum CoreCommand: Encodable, Equatable {
     private enum Key: String, CodingKey {
         case cmd, volume, on, context, track, uri
         case positionMs = "position_ms"
+        case acceptLanguage = "accept_language"
     }
 
     func encode(to encoder: Encoder) throws {
@@ -305,6 +311,9 @@ enum CoreCommand: Encodable, Equatable {
             try c.encode("clear_queue", forKey: .cmd)
         case .transfer:
             try c.encode("transfer", forKey: .cmd)
+        case .setLanguage(let acceptLanguage):
+            try c.encode("set_language", forKey: .cmd)
+            try c.encodeIfPresent(acceptLanguage, forKey: .acceptLanguage)
         case .load(let load):
             try c.encode("load", forKey: .cmd)
             try load.encode(to: encoder)
@@ -344,6 +353,7 @@ struct CoreConfig: Encodable {
     let proxy: String?
     let bitrate: UInt16
     let normalisation: Bool
+    let acceptLanguage: String?
 
     enum CodingKeys: String, CodingKey {
         case deviceID = "device_id"
@@ -356,5 +366,6 @@ struct CoreConfig: Encodable {
         case proxy
         case bitrate
         case normalisation
+        case acceptLanguage = "accept_language"
     }
 }

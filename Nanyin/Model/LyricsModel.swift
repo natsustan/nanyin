@@ -21,6 +21,8 @@ final class LyricsModel {
 
     private(set) var state: State = .idle
     private(set) var trackURI: String?
+    @ObservationIgnored private var trackName: String?
+    @ObservationIgnored private var loadedFromProvisional = false
 
     private let session: PlaybackSession
     private let lrclib: LRCLIBClient
@@ -34,14 +36,20 @@ final class LyricsModel {
         self.cache = LyricsDiskCache(directory: LyricsDiskCache.defaultDirectory(bundleID: bundleID))
     }
 
-    func load(for track: CoreTrack?, force: Bool = false) {
+    func load(for track: CoreTrack?, isProvisional: Bool = false, force: Bool = false) {
         guard let track else {
             cancel()
             trackURI = nil
+            trackName = nil
+            loadedFromProvisional = false
             state = .idle
             return
         }
-        if !force, track.uri == trackURI, state != .idle {
+        let titleResolved = loadedFromProvisional
+            && !isProvisional
+            && track.name != trackName
+            && (state == .empty || state == .loading)
+        if !force, track.uri == trackURI, state != .idle, !titleResolved {
             return
         }
 
@@ -49,6 +57,8 @@ final class LyricsModel {
         generation += 1
         let currentGen = generation
         trackURI = track.uri
+        trackName = track.name
+        loadedFromProvisional = isProvisional
         state = .loading
 
         let spotifyURI = track.linkedURI ?? track.uri
@@ -65,7 +75,7 @@ final class LyricsModel {
         let cache = self.cache
 
         loadTask = Task { [weak self] in
-            if !force {
+            if !force && !titleResolved {
                 let cached = await Task.detached(priority: .utility) {
                     cache.load(trackURI: track.uri)
                 }.value
@@ -108,12 +118,13 @@ final class LyricsModel {
                 if let spotifyError {
                     // Spotify errored transiently and LRCLIB had no entry: surface the error without caching a miss.
                     self.state = .failed(spotifyError.localizedDescription)
-                } else if queriedSpotify {
+                } else if queriedSpotify && !isProvisional {
                     // Both Spotify and LRCLIB confirmed no lyrics.
                     Self.saveInBackground(cache: cache, trackURI: track.uri, lyrics: nil)
                     self.state = .empty
                 } else {
-                    // Playback session was not connected yet, so don't cache a 24h miss.
+                    // Playback session was not connected yet or track title is still provisional,
+                    // so don't cache a 24h miss.
                     self.state = .empty
                 }
             } catch is CancellationError {
@@ -134,6 +145,8 @@ final class LyricsModel {
     func reset() {
         cancel()
         trackURI = nil
+        trackName = nil
+        loadedFromProvisional = false
         state = .idle
     }
 

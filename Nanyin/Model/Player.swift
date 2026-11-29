@@ -39,6 +39,9 @@ final class Player {
     }
 
     private(set) var track: CoreTrack?
+    /// True while the current `track` is a provisional placeholder awaiting
+    /// localized/original `TRACK_V4` resolution from the core.
+    private(set) var isTrackProvisional = false
     /// The URI asked for, shown as playing until the core confirms.
     private(set) var requestedURI: String?
     /// The track URI reported by playback state events (`loading`/`playing`/`paused`),
@@ -78,6 +81,14 @@ final class Player {
         ? Player.savedVolume
         : UInt16(Double(UInt16.max) * 0.7)
     @ObservationIgnored private var listen = ListenState()
+    private struct DisplayHint {
+        let name: String
+        let artists: [CoreTrack.Artist]
+        let album: String
+        let albumURI: String?
+    }
+    @ObservationIgnored private var displayHints: [String: DisplayHint] = [:]
+    private static let maxDisplayHints = 500
 
     private static let volumeKey = "PlaybackVolume"
     static var savedVolume: UInt16 {
@@ -115,6 +126,7 @@ final class Player {
     /// artist or Liked Songs, resolved by Spotify) when it has one, otherwise
     /// as the list's own short run of tracks.
     func play(_ row: TrackRow, in list: TrackList) {
+        rememberDisplayHints(from: list.rows, priority: row)
         let load: CoreCommand.Load = if let context = list.contextURI {
             .init(contextURI: context, startURI: row.uri)
         } else {
@@ -142,13 +154,54 @@ final class Player {
     func play(rows: [TrackRow], start row: TrackRow? = nil, contextURI: String? = nil) {
         guard !rows.isEmpty else { return }
         if rows.count > Self.maxDirectTrackLoad, let contextURI {
+            rememberDisplayHints(from: rows, priority: row)
             start(.init(contextURI: contextURI, startURI: row?.uri), uri: row?.uri, contextURI: contextURI)
             return
         }
         let slice = rows.count > Self.maxDirectTrackLoad ? Array(rows.prefix(Self.maxDirectTrackLoad)) : rows
+        rememberDisplayHints(from: slice, priority: row)
         let uris = slice.map(\.uri)
         let startURI = row.flatMap { uris.contains($0.uri) ? $0.uri : nil } ?? uris[0]
         start(.init(trackURIs: uris, startURI: startURI), uri: startURI, contextURI: nil)
+    }
+
+    func clearDisplayHints() {
+        displayHints.removeAll()
+    }
+
+    private func rememberDisplayHints(from rows: [TrackRow], priority: TrackRow? = nil) {
+        if displayHints.count + min(rows.count, 200) > Self.maxDisplayHints {
+            displayHints.removeAll()
+        }
+        func store(_ row: TrackRow) {
+            displayHints[row.uri] = DisplayHint(
+                name: row.name,
+                artists: row.artists.map { CoreTrack.Artist(uri: $0.route?.spotifyURI ?? "", name: $0.name) },
+                album: row.album,
+                albumURI: row.albumRoute?.spotifyURI
+            )
+        }
+        for row in rows.prefix(200) {
+            store(row)
+        }
+        if let priority {
+            store(priority)
+        }
+    }
+
+    private func applyingDisplayHint(to track: CoreTrack) -> CoreTrack {
+        guard let hint = displayHints[track.uri] else { return track }
+        return CoreTrack(
+            uri: track.uri,
+            linkedURI: track.linkedURI,
+            name: hint.name.isEmpty ? track.name : hint.name,
+            artists: hint.artists.isEmpty ? track.artists : hint.artists,
+            album: hint.album.isEmpty ? track.album : hint.album,
+            albumURI: hint.albumURI ?? track.albumURI,
+            coverURL: track.coverURL,
+            durationMs: track.durationMs,
+            explicit: track.explicit
+        )
     }
 
     @discardableResult
@@ -275,12 +328,14 @@ final class Player {
 
     func signOut() {
         resetListen()
+        clearDisplayHints()
         resumePoint = nil
         loadingURI = nil
         requestedURI = nil
         activeTrackURI = nil
         contextURI = nil
         track = nil
+        isTrackProvisional = false
         upNext = TrackList(rows: [])
         manualQueueCount = 0
         isPlaying = false
@@ -300,10 +355,12 @@ final class Player {
 
     private func handle(_ event: CoreEvent) {
         switch event {
-        case .trackChanged(let track):
-            self.track = track
-            if let requestedURI, track.matches(uri: requestedURI) { self.requestedURI = nil }
-            noteTrackChanged(track)
+        case .trackChanged(let incoming, let provisional):
+            isTrackProvisional = provisional
+            let resolved = provisional ? applyingDisplayHint(to: incoming) : incoming
+            self.track = resolved
+            if let requestedURI, resolved.matches(uri: requestedURI) { self.requestedURI = nil }
+            noteTrackChanged(resolved)
         case .loading(let uri, let ms):
             loadingURI = uri
             activeTrackURI = uri
@@ -332,6 +389,7 @@ final class Player {
         case .stopped:
             isPlaying = false
             isLoading = false
+            isTrackProvisional = false
             requestedURI = nil
             activeTrackURI = nil
             contextURI = nil
@@ -366,6 +424,7 @@ final class Player {
             upNext = TrackList(rows: [])
             isPlaying = false
             isLoading = false
+            isTrackProvisional = false
             playingElsewhere = true
             position = position.continued(advancing: false)
             noteNotPlaying()
