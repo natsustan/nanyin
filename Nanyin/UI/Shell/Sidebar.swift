@@ -275,17 +275,21 @@ struct Sidebar: View {
 }
 
 /// The 24-pt brushed-metal bar at the top of the sidebar (matching the 2010
-/// Spotify-for-Mac mockup): the listener's name as an account menu on the
-/// left, and a recessed square retro `+` button on the right to create a
-/// playlist directly.
+/// Spotify-for-Mac mockup): the listener's name on the left, an account menu
+/// (`···`) button, and a recessed square retro `+` button on the right to
+/// create a playlist directly.
 private struct SidebarHeaderBar: View {
     @Environment(AppModel.self) private var app
-    @Environment(\.appearsActive) private var appearsActive
     @Environment(\.openSettings) private var openSettings
-    @State private var hoveringAccount = false
 
     var body: some View {
         MetalSubBar {
+            MetalSubBarTitle(title: app.account.profile?.name ?? "Library")
+
+            Spacer(minLength: 0)
+
+            MetalSubBarDivider()
+
             Menu {
                 if let profile = app.account.profile {
                     Text(profile.isPremium ? "\(profile.name) · Premium" : profile.name)
@@ -297,29 +301,15 @@ private struct SidebarHeaderBar: View {
                 Divider()
                 Button("Sign Out") { Task { await app.signOut() } }
             } label: {
-                HStack(spacing: 4) {
-                    Text(app.account.profile?.name ?? "Library")
-                        .font(AquaFont.bold(12))
-                        .foregroundStyle(Theme.metalText.opacity(appearsActive ? 1 : 0.65))
-                        .lineLimit(1)
-                    if hoveringAccount {
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 7.5, weight: .bold))
-                            .foregroundStyle(Theme.metalSecondaryText)
-                    }
-                }
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 11, weight: .bold))
             }
-            .menuStyle(.borderlessButton)
+            .menuStyle(.button)
             .menuIndicator(.hidden)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.leading, 9)
-            .padding(.trailing, 6)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-            .background(hoveringAccount ? Theme.subBarHover : Color.clear)
-            .contentShape(Rectangle())
+            .buttonStyle(MetalSubBarButtonStyle(width: 26))
             .environment(\.colorScheme, .light)
-            .onHover { hoveringAccount = $0 }
             .help("Account & Settings")
+            .accessibilityLabel("Account & Settings")
 
             MetalSubBarDivider()
 
