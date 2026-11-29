@@ -6,6 +6,7 @@ struct MainWindow: View {
     var body: some View {
         VStack(spacing: 0) {
             MainToolbar()
+                .zIndex(1)
             if app.showsLibrary {
                 ThreePaneLayout(preferredSidebar: sidebarWidth) {
                     Sidebar()
@@ -32,7 +33,9 @@ struct MainWindow: View {
                 PlaybackNotice()
                 PlayerBar()
             } else {
+                // Keep onboarding backgrounds inside its frame when MainToolbar is compact (26 pt <= titlebar safe area).
                 OnboardingView()
+                    .clipped()
             }
         }
         .background(Theme.content)

@@ -50,7 +50,7 @@ struct OnboardingView: View {
             }
             bottomBar
         }
-        .background(Theme.content)
+        .background(Theme.content, ignoresSafeAreaEdges: [])
         .onAppear {
             if !stepsInitialized {
                 stepsInitialized = true
@@ -134,7 +134,7 @@ struct OnboardingView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .frame(width: Self.railWidth)
-        .background(Theme.sidebar)
+        .background(Theme.sidebar, ignoresSafeAreaEdges: [])
     }
 
     private enum StepStatus {
@@ -271,7 +271,7 @@ struct OnboardingView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .background(Theme.content)
+        .background(Theme.content, ignoresSafeAreaEdges: [])
     }
 
     // MARK: - Restoring
