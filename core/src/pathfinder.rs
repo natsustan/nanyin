@@ -115,27 +115,58 @@ pub struct RelatedArtist {
     pub images: Vec<Image>,
 }
 
+type CachedEntry<T> = (u64, Instant, T);
+type KeyedCache<T> = SyncMutex<HashMap<String, CachedEntry<T>>>;
+
 pub struct Pathfinder {
     session: Session,
+    language: SyncMutex<(u64, Option<String>)>,
     /// Separate locks let New Releases and Made for You load concurrently
     /// while still coalescing duplicate reads of the same shelf.
-    new_releases: Mutex<Option<(Instant, Vec<ReleaseAlbum>)>>,
-    home_shelves: Mutex<Option<(Instant, HomeShelves)>>,
-    artist_overviews: SyncMutex<HashMap<String, (Instant, ArtistOverview)>>,
-    related_artists: SyncMutex<HashMap<String, (Instant, Vec<RelatedArtist>)>>,
+    new_releases: Mutex<Option<CachedEntry<Vec<ReleaseAlbum>>>>,
+    home_shelves: Mutex<Option<CachedEntry<HomeShelves>>>,
+    artist_overviews: KeyedCache<ArtistOverview>,
+    related_artists: KeyedCache<Vec<RelatedArtist>>,
     cooldown_until: SyncMutex<Option<Instant>>,
 }
 
 impl Pathfinder {
-    pub fn new(session: Session) -> Self {
+    pub fn new(session: Session, accept_language: Option<String>) -> Self {
         Self {
             session,
+            language: SyncMutex::new((0, accept_language)),
             new_releases: Mutex::default(),
             home_shelves: Mutex::default(),
             artist_overviews: SyncMutex::default(),
             related_artists: SyncMutex::default(),
             cooldown_until: SyncMutex::default(),
         }
+    }
+
+    pub fn set_accept_language(&self, accept_language: Option<String>) {
+        {
+            let mut guard = self
+                .language
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.0 = guard.0.wrapping_add(1);
+            guard.1 = accept_language;
+        }
+        self.artist_overviews
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
+        self.related_artists
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
+    }
+
+    fn language_snapshot(&self) -> (u64, Option<String>) {
+        self.language
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     fn cooling_down(&self) -> bool {
@@ -157,23 +188,31 @@ impl Pathfinder {
     /// Read-only: never marks items as seen.
     pub async fn new_releases(&self, force: bool) -> Result<Vec<ReleaseAlbum>, Error> {
         let mut cached = self.new_releases.lock().await;
+        let (lang_gen, lang) = self.language_snapshot();
         if !force
-            && let Some((at, albums)) = cached.as_ref()
+            && let Some((cached_gen, at, albums)) = cached.as_ref()
+            && *cached_gen == lang_gen
             && at.elapsed() < CACHE_AGE
         {
             return Ok(albums.clone());
         }
-        let body = self.post_checked(&whats_new_query()).await?;
+        let body = self
+            .post_checked(&whats_new_query(), lang.as_deref())
+            .await?;
         let albums = parse_new_releases(&body)?;
-        *cached = Some((Instant::now(), albums.clone()));
+        if self.language_snapshot().0 == lang_gen {
+            *cached = Some((lang_gen, Instant::now(), albums.clone()));
+        }
         Ok(albums)
     }
 
     /// Personalized Home shelves (`Made for you` and `Your top mixes`).
     pub async fn made_for_you(&self, timezone: &str, force: bool) -> Result<HomeShelves, Error> {
         let mut cached = self.home_shelves.lock().await;
+        let (lang_gen, lang) = self.language_snapshot();
         if !force
-            && let Some((at, shelves)) = cached.as_ref()
+            && let Some((cached_gen, at, shelves)) = cached.as_ref()
+            && *cached_gen == lang_gen
             && at.elapsed() < CACHE_AGE
         {
             return Ok(shelves.clone());
@@ -183,8 +222,8 @@ impl Pathfinder {
         }
         let country = self.session.country();
         let (made_for_you, top_mixes) = tokio::join!(
-            self.read_home_section(MADE_FOR_YOU_SECTION, &country, timezone),
-            self.read_home_section(TOP_MIXES_SECTION, &country, timezone),
+            self.read_home_section(MADE_FOR_YOU_SECTION, &country, timezone, lang.as_deref()),
+            self.read_home_section(TOP_MIXES_SECTION, &country, timezone, lang.as_deref()),
         );
         if [&made_for_you, &top_mixes]
             .iter()
@@ -222,8 +261,8 @@ impl Pathfinder {
             }
             (Err(error), Err(_)) => return Err(error),
         };
-        if complete {
-            *cached = Some((Instant::now(), shelves.clone()));
+        if complete && self.language_snapshot().0 == lang_gen {
+            *cached = Some((lang_gen, Instant::now(), shelves.clone()));
         }
         Ok(shelves)
     }
@@ -233,6 +272,7 @@ impl Pathfinder {
         section: &str,
         country: &str,
         timezone: &str,
+        accept_language: Option<&str>,
     ) -> Result<Vec<ShelfPlaylist>, Error> {
         let mut playlists = Vec::new();
         let mut seen = HashSet::new();
@@ -240,9 +280,10 @@ impl Pathfinder {
         for page in 0..HOME_MAX_PAGES {
             let offset = page * HOME_PAGE_SIZE;
             let body = self
-                .post(&home_section_query(
-                    section, country, timezone, sp_t, offset,
-                ))
+                .post(
+                    &home_section_query(section, country, timezone, sp_t, offset),
+                    accept_language,
+                )
                 .await?;
             let parsed = parse_home_section_page(&body)?;
             let more = parsed.more(offset);
@@ -266,12 +307,18 @@ impl Pathfinder {
         if !valid_id(id) {
             return Err(Error::invalid_argument("artist id"));
         }
-        if let Some(cached) = cache_get(&self.artist_overviews, id) {
+        let (lang_gen, lang) = self.language_snapshot();
+        if let Some(cached) = cache_get(&self.artist_overviews, id, lang_gen) {
             return Ok(cached);
         }
-        let body = self.post_checked(&artist_overview_query(id)).await?;
+        let locale = primary_locale(lang.as_deref());
+        let body = self
+            .post_checked(&artist_overview_query(id, locale), lang.as_deref())
+            .await?;
         let overview = parse_artist_overview(&body)?;
-        cache_put(&self.artist_overviews, id, overview.clone());
+        if self.language_snapshot().0 == lang_gen {
+            cache_put(&self.artist_overviews, id, lang_gen, overview.clone());
+        }
         Ok(overview)
     }
 
@@ -280,20 +327,29 @@ impl Pathfinder {
         if !valid_id(id) {
             return Err(Error::invalid_argument("artist id"));
         }
-        if let Some(cached) = cache_get(&self.related_artists, id) {
+        let (lang_gen, lang) = self.language_snapshot();
+        if let Some(cached) = cache_get(&self.related_artists, id, lang_gen) {
             return Ok(cached);
         }
-        let body = self.post_checked(&artist_related_query(id)).await?;
+        let body = self
+            .post_checked(&artist_related_query(id), lang.as_deref())
+            .await?;
         let artists = parse_related_artists(&body)?;
-        cache_put(&self.related_artists, id, artists.clone());
+        if self.language_snapshot().0 == lang_gen {
+            cache_put(&self.related_artists, id, lang_gen, artists.clone());
+        }
         Ok(artists)
     }
 
-    async fn post_checked(&self, payload: &Value) -> Result<Value, Error> {
+    async fn post_checked(
+        &self,
+        payload: &Value,
+        accept_language: Option<&str>,
+    ) -> Result<Value, Error> {
         if self.cooling_down() {
             return Err(Error::resource_exhausted("pathfinder rate limited"));
         }
-        match self.post(payload).await {
+        match self.post(payload, accept_language).await {
             Ok(body) => Ok(body),
             Err(error) => {
                 if error.kind == ErrorKind::ResourceExhausted {
@@ -304,16 +360,20 @@ impl Pathfinder {
         }
     }
 
-    async fn post(&self, payload: &Value) -> Result<Value, Error> {
+    async fn post(&self, payload: &Value, accept_language: Option<&str>) -> Result<Value, Error> {
         let token = self.session.login5().auth_token().await?;
         let client_token = self.session.spclient().client_token().await?;
         let bytes = serde_json::to_vec(payload)?;
-        let req = Request::builder()
+        let mut builder = Request::builder()
             .method(Method::POST)
             .uri(ENDPOINT)
             .header("authorization", format!("Bearer {}", token.access_token))
             .header("client-token", client_token)
-            .header("content-type", "application/json")
+            .header("content-type", "application/json");
+        if let Some(lang) = accept_language {
+            builder = builder.header("accept-language", lang);
+        }
+        let req = builder
             .body(Bytes::from(bytes))
             .map_err(Error::invalid_argument)?;
         let response = tokio::time::timeout(
@@ -593,12 +653,20 @@ fn parse_shelf_playlist(data: &Value) -> Option<ShelfPlaylist> {
     })
 }
 
-fn artist_overview_query(id: &str) -> Value {
+fn primary_locale(accept_language: Option<&str>) -> &str {
+    let Some(header) = accept_language else {
+        return "";
+    };
+    let first = header.split(',').next().unwrap_or("");
+    first.split(';').next().unwrap_or("").trim()
+}
+
+fn artist_overview_query(id: &str, locale: &str) -> Value {
     serde_json::json!({
         "operationName": "queryArtistOverview",
         "variables": {
             "uri": format!("spotify:artist:{id}"),
-            "locale": "",
+            "locale": locale,
             "includePrerelease": false
         },
         "extensions": {
@@ -625,31 +693,31 @@ fn artist_related_query(id: &str) -> Value {
     })
 }
 
-fn cache_get<T: Clone>(cache: &SyncMutex<HashMap<String, (Instant, T)>>, key: &str) -> Option<T> {
+fn cache_get<T: Clone>(cache: &KeyedCache<T>, key: &str, lang_gen: u64) -> Option<T> {
     let guard = cache
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     guard
         .get(key)
-        .filter(|(at, _)| at.elapsed() < CACHE_AGE)
-        .map(|(_, value)| value.clone())
+        .filter(|(cached_gen, at, _)| *cached_gen == lang_gen && at.elapsed() < CACHE_AGE)
+        .map(|(_, _, value)| value.clone())
 }
 
-fn cache_put<T>(cache: &SyncMutex<HashMap<String, (Instant, T)>>, key: &str, value: T) {
+fn cache_put<T>(cache: &KeyedCache<T>, key: &str, lang_gen: u64, value: T) {
     let mut guard = cache
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    guard.retain(|_, (at, _)| at.elapsed() < CACHE_AGE);
+    guard.retain(|_, (cached_gen, at, _)| *cached_gen == lang_gen && at.elapsed() < CACHE_AGE);
     if guard.len() >= ARTIST_CACHE_LIMIT
         && !guard.contains_key(key)
         && let Some(oldest) = guard
             .iter()
-            .min_by_key(|(_, (at, _))| *at)
+            .min_by_key(|(_, (_, at, _))| *at)
             .map(|(k, _)| k.clone())
     {
         guard.remove(&oldest);
     }
-    guard.insert(key.to_owned(), (Instant::now(), value));
+    guard.insert(key.to_owned(), (lang_gen, Instant::now(), value));
 }
 
 fn parse_count(value: &Value) -> Option<u64> {
@@ -949,5 +1017,18 @@ mod tests {
         assert_eq!(related[0].name, "Alpha");
         assert_eq!(related[0].images[0].width, Some(640));
         assert!(parse_related_artists(&json!({"errors": [{"message": "fail"}]})).is_err());
+    }
+
+    #[test]
+    fn extracts_primary_locale_and_propagates_to_artist_overview_query() {
+        assert_eq!(primary_locale(None), "");
+        assert_eq!(primary_locale(Some("")), "");
+        assert_eq!(
+            primary_locale(Some("zh-CN,zh-Hans;q=0.9,zh;q=0.8")),
+            "zh-CN"
+        );
+        assert_eq!(primary_locale(Some(" ja-JP;q=0.9 , en;q=0.8 ")), "ja-JP");
+        let query = artist_overview_query("1111111111111111111111", "zh-CN");
+        assert_eq!(query["variables"]["locale"], "zh-CN");
     }
 }

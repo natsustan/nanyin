@@ -176,6 +176,10 @@ pub extern "C" fn nanyin_command(command_json: *const c_char) -> i32 {
             -2
         };
     };
+    if let Command::SetLanguage { accept_language } = command {
+        engine.set_accept_language(accept_language);
+        return 0;
+    }
     match command.apply(&engine.spirc) {
         Ok(()) => 0,
         Err(error) => {

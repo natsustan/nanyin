@@ -171,6 +171,67 @@ struct SpotifyWebAPITests {
         let artist = try JSONDecoder().decode(Artist.self, from: Data(artistJSON.utf8))
         #expect(artist.followers?.total == 12345)
     }
+
+    @Test func formatsAcceptLanguageHeaders() {
+        #expect(
+            MetadataLanguage.system.acceptLanguageHeader(preferredLanguages: ["en-US", "zh-Hans-SG"])
+                == "en-US,en;q=0.9,zh-CN;q=0.8,zh-Hans;q=0.7,zh;q=0.6"
+        )
+        #expect(
+            MetadataLanguage.system.acceptLanguageHeader(preferredLanguages: ["zh-Hans-CN", "en-US"])
+                == "zh-CN,zh-Hans;q=0.9,zh;q=0.8,en-US;q=0.7,en;q=0.6"
+        )
+        #expect(
+            MetadataLanguage.system.acceptLanguageHeader(preferredLanguages: ["zh-Hant-TW"])
+                == "zh-TW,zh-Hant;q=0.9,zh;q=0.8"
+        )
+        #expect(
+            MetadataLanguage.system.acceptLanguageHeader(preferredLanguages: ["zh-Hant-HK"])
+                == "zh-HK,zh-Hant;q=0.9,zh-TW;q=0.8,zh;q=0.7"
+        )
+        #expect(
+            MetadataLanguage.system.acceptLanguageHeader(preferredLanguages: ["ja-JP"])
+                == "ja-JP,ja;q=0.9"
+        )
+        #expect(
+            MetadataLanguage.system.acceptLanguageHeader(preferredLanguages: [])
+                == "en-US,en;q=0.9"
+        )
+        #expect(
+            MetadataLanguage.system.acceptLanguageHeader(preferredLanguages: ["bad\r\nvalue", ""])
+                == "en-US,en;q=0.9"
+        )
+        #expect(MetadataLanguage.zhHans.acceptLanguageHeader() == "zh-CN,zh-Hans;q=0.9,zh;q=0.8")
+        #expect(MetadataLanguage.zhHant.acceptLanguageHeader() == "zh-TW,zh-Hant;q=0.9,zh-HK;q=0.8,zh;q=0.7")
+        #expect(MetadataLanguage.ja.acceptLanguageHeader() == "ja-JP,ja;q=0.9")
+        #expect(MetadataLanguage.ko.acceptLanguageHeader() == "ko-KR,ko;q=0.9")
+        #expect(MetadataLanguage.en.acceptLanguageHeader() == "en-US,en;q=0.9")
+        #expect(MetadataLanguage.system.primaryTag(preferredLanguages: ["zh-Hans-CN"]) == "zh-CN")
+        #expect(MetadataLanguage.system.displayLabel(preferredLanguages: ["zh-Hans-CN"]) == "System (zh-CN)")
+        #expect(MetadataLanguage.ja.displayLabel(preferredLanguages: ["zh-Hans-CN"]) == "日本語")
+    }
+
+    @Test func sendsAndUpdatesAcceptLanguageHeader() async throws {
+        let seen = Requests()
+        let session = StubProtocol.session { request in
+            seen.append(request)
+            return (200, [:], Data(#"{"id":"u1","display_name":"U","product":"premium"}"#.utf8))
+        }
+        let api = SpotifyWebAPI(
+            auth: try await signedIn(),
+            session: session,
+            cooldownStore: MemoryCooldown(),
+            acceptLanguage: MetadataLanguage.ja.acceptLanguageHeader()
+        )
+        _ = try await api.me()
+        await api.setAcceptLanguage(MetadataLanguage.zhHans.acceptLanguageHeader())
+        _ = try await api.me()
+
+        #expect(seen.all.map { $0.value(forHTTPHeaderField: "Accept-Language") } == [
+            "ja-JP,ja;q=0.9",
+            "zh-CN,zh-Hans;q=0.9,zh;q=0.8",
+        ])
+    }
 }
 
 struct PlaylistEditingTests {

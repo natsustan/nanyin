@@ -3,7 +3,7 @@
 //! the result once per change.
 
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicU64, Ordering},
 };
 
@@ -18,6 +18,7 @@ const SHOWN: usize = 20;
 pub struct QueueResolver {
     reads: Arc<Reads>,
     latest: Arc<AtomicU64>,
+    last: Mutex<Option<(String, Vec<QueueTrack>)>>,
 }
 
 impl QueueResolver {
@@ -25,6 +26,7 @@ impl QueueResolver {
         Self {
             reads,
             latest: Arc::default(),
+            last: Mutex::default(),
         }
     }
 
@@ -36,6 +38,9 @@ impl QueueResolver {
         next: Vec<QueueTrack>,
         emit: impl Fn(Event) + Send + 'static,
     ) {
+        if let Ok(mut last) = self.last.lock() {
+            *last = Some((context_uri.clone(), next.clone()));
+        }
         let generation = self.latest.fetch_add(1, Ordering::SeqCst) + 1;
         let (reads, latest) = (self.reads.clone(), self.latest.clone());
         let entries: Vec<(SpotifyUri, bool)> = next
@@ -69,5 +74,17 @@ impl QueueResolver {
                 });
             }
         });
+    }
+
+    /// Re-resolves the last reported queue (e.g. after a metadata language change).
+    pub fn refresh(&self, emit: impl Fn(Event) + Send + 'static) {
+        let snapshot = self
+            .last
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        if let Some((context_uri, next)) = snapshot {
+            self.update(context_uri, next, emit);
+        }
     }
 }

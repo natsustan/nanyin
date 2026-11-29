@@ -7,18 +7,23 @@
 //! desktop client reads them.
 
 use std::{
-    collections::{HashMap, VecDeque},
-    sync::{Arc, Mutex},
+    collections::{HashMap, HashSet, VecDeque},
+    sync::{Arc, Mutex, MutexGuard},
 };
 
-use http::Method;
+use http::{
+    HeaderMap, Method,
+    header::{ACCEPT_LANGUAGE, HeaderValue},
+};
 use librespot_core::{Error, Session, SpotifyUri, error::ErrorKind, spotify_id::SpotifyId};
 use librespot_metadata::{
     Artist, Metadata, Playlist, Track as SessionTrack, artist::CountryTopTracks,
     playlist::attribute::PlaylistAttributes,
 };
 use librespot_protocol::{
-    extended_metadata::{BatchedEntityRequest, EntityRequest, ExtensionQuery},
+    extended_metadata::{
+        BatchedEntityRequest, BatchedExtensionResponse, EntityRequest, ExtensionQuery,
+    },
     extension_kind::ExtensionKind,
     metadata::Track as TrackMessage,
 };
@@ -129,23 +134,59 @@ struct KeptPlaylist {
     images: Vec<Image>,
 }
 
+#[derive(Default)]
+struct CacheState {
+    accept_language: Option<String>,
+    generation: u64,
+    /// Most recently read last.
+    lists: VecDeque<(String, Arc<KeptPlaylist>)>,
+    known: HashMap<String, Track>,
+}
+
 pub struct Reads {
     session: Session,
     pathfinder: Pathfinder,
-    /// Most recently read last.
-    lists: Mutex<VecDeque<(String, Arc<KeptPlaylist>)>>,
-    known: Mutex<HashMap<String, Track>>,
+    state: Mutex<CacheState>,
 }
 
 impl Reads {
-    pub fn new(session: Session) -> Self {
-        let pathfinder = Pathfinder::new(session.clone());
+    pub fn new(session: Session, accept_language: Option<String>) -> Self {
+        let sanitized = sanitize_accept_language(accept_language);
+        let pathfinder = Pathfinder::new(session.clone(), sanitized.clone());
         Self {
             session,
             pathfinder,
-            lists: Mutex::default(),
-            known: Mutex::default(),
+            state: Mutex::new(CacheState {
+                accept_language: sanitized,
+                ..CacheState::default()
+            }),
         }
+    }
+
+    fn lock_state(&self) -> MutexGuard<'_, CacheState> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub fn has_accept_language(&self) -> bool {
+        self.lock_state().accept_language.is_some()
+    }
+
+    pub fn set_accept_language(&self, accept_language: Option<String>) {
+        let sanitized = sanitize_accept_language(accept_language);
+        {
+            let mut state = self.lock_state();
+            state.accept_language = sanitized.clone();
+            state.generation = state.generation.wrapping_add(1);
+            state.known.clear();
+            state.lists.clear();
+        }
+        self.pathfinder.set_accept_language(sanitized);
+    }
+
+    fn language_headers(&self) -> Option<HeaderMap> {
+        headers_for(self.lock_state().accept_language.as_deref())
     }
 
     pub async fn new_releases(&self, force: bool) -> Result<Vec<ReleaseAlbum>, Error> {
@@ -223,7 +264,7 @@ impl Reads {
         let body = self
             .session
             .spclient()
-            .request_as_json(&Method::GET, &endpoint, None, None)
+            .request_as_json(&Method::GET, &endpoint, self.language_headers(), None)
             .await?;
         Ok(serde_json::from_slice(&body)?)
     }
@@ -263,50 +304,56 @@ impl Reads {
 
     /// Returns a track already in the session metadata cache, without network I/O.
     pub fn cached_track(&self, uri: &str) -> Option<Track> {
-        self.known.lock().ok()?.get(uri).cloned()
+        self.lock_state().known.get(uri).cloned()
     }
 
     /// The tracks at `uris`, in order; none where Spotify has no song.
     /// Known tracks are not asked for again; the rest go in one request.
     pub async fn tracks(&self, uris: &[SpotifyUri]) -> Result<Vec<Option<Track>>, Error> {
         let keys: Vec<String> = uris.iter().map(SpotifyUri::to_uri).collect();
-        let missing: Vec<&String> = {
-            let known = self
-                .known
-                .lock()
-                .map_err(|_| Error::aborted("track cache"))?;
-            keys.iter()
-                .filter(|key| !known.contains_key(*key))
-                .collect()
+        let (lang_gen, headers, missing) = {
+            let state = self.lock_state();
+            let mut seen = HashSet::new();
+            let missing: Vec<String> = keys
+                .iter()
+                .filter(|key| !state.known.contains_key(*key) && seen.insert(key.as_str()))
+                .cloned()
+                .collect();
+            (
+                state.generation,
+                headers_for(state.accept_language.as_deref()),
+                missing,
+            )
         };
-        if !missing.is_empty() {
-            let found = self.look_up(&missing).await?;
-            let mut known = self
-                .known
-                .lock()
-                .map_err(|_| Error::aborted("track cache"))?;
-            if known.len() + found.len() > REMEMBERED {
-                known.clear();
+        let found = if !missing.is_empty() {
+            self.look_up(&missing, headers).await?
+        } else {
+            HashMap::new()
+        };
+        let mut state = self.lock_state();
+        if !found.is_empty() && state.generation == lang_gen {
+            if state.known.len() + found.len() > REMEMBERED {
+                state.known.clear();
             }
-            known.extend(found);
+            state.known.extend(found.clone());
         }
-        let known = self
-            .known
-            .lock()
-            .map_err(|_| Error::aborted("track cache"))?;
-        Ok(keys.iter().map(|key| known.get(key).cloned()).collect())
+        Ok(keys
+            .iter()
+            .map(|key| found.get(key).or_else(|| state.known.get(key)).cloned())
+            .collect())
     }
 
     fn kept(&self, id: &str) -> Option<Arc<KeptPlaylist>> {
-        let mut lists = self.lists.lock().ok()?;
-        let index = lists.iter().position(|(kept, _)| kept == id)?;
-        let entry = lists.remove(index)?;
+        let mut state = self.lock_state();
+        let index = state.lists.iter().position(|(kept, _)| kept == id)?;
+        let entry = state.lists.remove(index)?;
         let list = entry.1.clone();
-        lists.push_back(entry);
+        state.lists.push_back(entry);
         Some(list)
     }
 
     async fn fetch(&self, id: &str) -> Result<Arc<KeptPlaylist>, Error> {
+        let lang_gen = self.lock_state().generation;
         let uri = SpotifyUri::Playlist {
             id: SpotifyId::from_base62(id)?,
             user: None,
@@ -336,22 +383,27 @@ impl Reads {
             description,
             images,
         });
-        if let Ok(mut lists) = self.lists.lock() {
-            lists.retain(|(kept, _)| kept != id);
-            if lists.len() >= KEPT {
-                lists.pop_front();
+        let mut state = self.lock_state();
+        if state.generation == lang_gen {
+            state.lists.retain(|(kept, _)| kept != id);
+            if state.lists.len() >= KEPT {
+                state.lists.pop_front();
             }
-            lists.push_back((id.to_owned(), kept.clone()));
+            state.lists.push_back((id.to_owned(), kept.clone()));
         }
         Ok(kept)
     }
 
     /// Track metadata for `uris` in one batched request, by URI.
-    async fn look_up(&self, uris: &[&String]) -> Result<HashMap<String, Track>, Error> {
+    async fn look_up(
+        &self,
+        uris: &[String],
+        headers: Option<HeaderMap>,
+    ) -> Result<HashMap<String, Track>, Error> {
         let mut request = BatchedEntityRequest::new();
         for uri in uris.iter().filter(|uri| uri.starts_with("spotify:track:")) {
             request.entity_request.push(EntityRequest {
-                entity_uri: (*uri).clone(),
+                entity_uri: uri.clone(),
                 query: vec![ExtensionQuery {
                     extension_kind: EnumOrUnknown::new(ExtensionKind::TRACK_V4),
                     ..Default::default()
@@ -366,11 +418,17 @@ impl Reads {
             .session
             .get_user_attribute("image-url")
             .unwrap_or_else(|| "https://i.scdn.co/image/{file_id}".into());
-        let response = self
+        let bytes = self
             .session
             .spclient()
-            .get_extended_metadata(request)
+            .request_with_protobuf(
+                &Method::POST,
+                "/extended-metadata/v0/extended-metadata",
+                headers,
+                &request,
+            )
             .await?;
+        let response = BatchedExtensionResponse::parse_from_bytes(&bytes)?;
         let mut tracks = HashMap::new();
         for array in response.extended_metadata {
             for data in array.extension_data {
@@ -390,6 +448,21 @@ impl Reads {
         }
         Ok(tracks)
     }
+}
+
+fn headers_for(accept_language: Option<&str>) -> Option<HeaderMap> {
+    let value = HeaderValue::from_str(accept_language?).ok()?;
+    let mut headers = HeaderMap::new();
+    headers.insert(ACCEPT_LANGUAGE, value);
+    Some(headers)
+}
+
+fn sanitize_accept_language(raw: Option<String>) -> Option<String> {
+    let trimmed = raw?.trim().to_owned();
+    if trimmed.is_empty() || HeaderValue::from_str(&trimmed).is_err() {
+        return None;
+    }
+    Some(trimmed)
 }
 
 /// The cover, from the sized pictures when the list carries them, else the
@@ -650,5 +723,19 @@ mod tests {
         assert_eq!(parsed.lines[0].start_time_ms, Some(1200));
         assert_eq!(parsed.lines[0].text, "Hello world");
         assert_eq!(parsed.lines[1].start_time_ms, Some(5000));
+    }
+
+    #[test]
+    fn sanitizes_accept_language_header_values() {
+        assert_eq!(sanitize_accept_language(None), None);
+        assert_eq!(sanitize_accept_language(Some("   ".into())), None);
+        assert_eq!(
+            sanitize_accept_language(Some("zh-CN\r\nX-Inject: 1".into())),
+            None
+        );
+        assert_eq!(
+            sanitize_accept_language(Some("  zh-CN,zh-Hans;q=0.9,zh;q=0.8  ".into())),
+            Some("zh-CN,zh-Hans;q=0.9,zh;q=0.8".into())
+        );
     }
 }
