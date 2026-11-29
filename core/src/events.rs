@@ -31,6 +31,8 @@ pub enum Event {
     ResumeFailed,
     TrackChanged {
         track: Track,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        provisional: bool,
     },
     Loading {
         uri: String,
@@ -246,6 +248,7 @@ impl Event {
         Some(match event {
             P::TrackChanged { audio_item } => Self::TrackChanged {
                 track: Track::from_item(&audio_item),
+                provisional: false,
             },
             P::Loading {
                 track_id,
@@ -380,5 +383,18 @@ mod tests {
         assert!(!json.contains("linked_uri"));
         let relinked_json = serde_json::to_string(&merged).unwrap();
         assert!(relinked_json.contains(r#""linked_uri":"spotify:track:alt""#));
+
+        let final_event = serde_json::to_string(&Event::TrackChanged {
+            track: playable.clone(),
+            provisional: false,
+        })
+        .unwrap();
+        assert!(!final_event.contains("provisional"));
+        let provisional_event = serde_json::to_string(&Event::TrackChanged {
+            track: provisional,
+            provisional: true,
+        })
+        .unwrap();
+        assert!(provisional_event.contains(r#""provisional":true"#));
     }
 }

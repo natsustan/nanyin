@@ -54,6 +54,9 @@ pub struct Config {
     /// Whether loudness normalization is enabled on the player.
     #[serde(default)]
     pub normalisation: bool,
+    /// `Accept-Language` header for catalogue, queue, and playback metadata.
+    #[serde(default)]
+    pub accept_language: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -93,6 +96,7 @@ pub struct Deck {
     mixer: Arc<dyn Mixer>,
     route: Arc<Mutex<Route>>,
     now: Arc<Mutex<Now>>,
+    refresh_tx: tokio::sync::mpsc::UnboundedSender<()>,
 }
 
 /// The session the player's events are judged against, its metadata cache,
@@ -290,7 +294,7 @@ impl Engine {
         let session = Session::new(session_config, Some(cache));
 
         let emit: Emit = Arc::new(emit);
-        let reads = Arc::new(Reads::new(session.clone()));
+        let reads = Arc::new(Reads::new(session.clone(), config.accept_language));
         let route = || Route {
             session: session.clone(),
             reads: reads.clone(),
@@ -358,6 +362,13 @@ impl Engine {
     /// Whether `carried` is the playback this engine took over.
     pub fn took_over(&self, carried: &Carried) -> bool {
         Arc::ptr_eq(&self.deck.player, &carried.deck.player)
+    }
+
+    /// Updates the `Accept-Language` header used by catalogue reads, queue
+    /// resolution, and playback metadata without restarting the session.
+    pub fn set_accept_language(&self, accept_language: Option<String>) {
+        self.reads.set_accept_language(accept_language);
+        let _ = self.deck.refresh_tx.send(());
     }
 
     /// A shutdown asked for: the session and its song both stop.
@@ -454,25 +465,29 @@ impl Deck {
             mixer.get_soft_volume(),
             move || backend(None, AudioFormat::default()),
         );
+        let (refresh_tx, refresh_rx) = tokio::sync::mpsc::unbounded_channel();
         let deck = Self {
             player,
             mixer,
             route: Arc::new(Mutex::new(route)),
             now: Arc::default(),
+            refresh_tx,
         };
-        deck.forward_events(emit);
+        deck.forward_events(emit, refresh_rx);
         Ok(deck)
     }
 
     /// One loop for the player's life, whichever session it serves. It ends
     /// with the player's thread, which drops the event channel.
-    fn forward_events(&self, emit: Emit) {
+    fn forward_events(&self, emit: Emit, mut refresh_rx: tokio::sync::mpsc::UnboundedReceiver<()>) {
         let mut events = self.player.get_player_event_channel();
         let route = self.route.clone();
         let now = self.now.clone();
         tokio::spawn(async move {
             let mut pairer = RelinkPairer::default();
             let mut relink_gen: u64 = 0;
+            let mut current_uri: Option<String> = None;
+            let mut current_playing: Option<(String, Track)> = None;
             let (relink_tx, mut relink_rx) =
                 tokio::sync::mpsc::unbounded_channel::<(u64, Track)>();
             loop {
@@ -484,7 +499,37 @@ impl Deck {
                     },
                     Some((generation, track)) = relink_rx.recv() => {
                         if generation == relink_gen {
-                            emit(Event::TrackChanged { track });
+                            emit(Event::TrackChanged { track, provisional: false });
+                        }
+                        continue;
+                    },
+                    Some(()) = refresh_rx.recv() => {
+                        let reads = {
+                            let route = route
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                            if route.session.is_invalid() {
+                                None
+                            } else {
+                                let emit_clone = emit.clone();
+                                route.queue.refresh(move |event| emit_clone(event));
+                                Some(route.reads.clone())
+                            }
+                        };
+                        let Some(reads) = reads else {
+                            continue;
+                        };
+                        if let Some((context_uri, playable)) = current_playing.clone()
+                            && context_uri.starts_with("spotify:track:")
+                        {
+                            relink_gen = relink_gen.wrapping_add(1);
+                            spawn_metadata_lookup(
+                                reads,
+                                context_uri,
+                                playable,
+                                relink_gen,
+                                relink_tx.clone(),
+                            );
                         }
                         continue;
                     }
@@ -528,25 +573,41 @@ impl Deck {
                         relink_gen = relink_gen.wrapping_add(1);
                         if let Some(track) = pairer.on_track_changed(Track::from_item(&audio_item))
                         {
-                            emit(Event::TrackChanged { track });
+                            emit(Event::TrackChanged {
+                                track,
+                                provisional: false,
+                            });
                         }
                         continue;
                     }
                     PlayerEvent::Playing { ref track_id, .. }
                     | PlayerEvent::Paused { ref track_id, .. } => {
                         let context_uri = track_id.to_uri();
-                        match pairer
-                            .on_playing_or_paused(&context_uri, |uri| reads.cached_track(uri))
-                        {
-                            Some(PairedTrack::Ready(track)) => emit(Event::TrackChanged { track }),
+                        current_uri = Some(context_uri.clone());
+                        match pairer.on_playing_or_paused(
+                            &context_uri,
+                            reads.has_accept_language(),
+                            |uri| reads.cached_track(uri),
+                        ) {
+                            Some(PairedTrack::Ready { track, playable }) => {
+                                current_playing = Some((context_uri, playable));
+                                emit(Event::TrackChanged {
+                                    track,
+                                    provisional: false,
+                                });
+                            }
                             Some(PairedTrack::NeedsLookup {
                                 context_uri,
                                 playable,
                                 provisional,
                             }) => {
-                                emit(Event::TrackChanged { track: provisional });
+                                current_playing = Some((context_uri.clone(), playable.clone()));
+                                emit(Event::TrackChanged {
+                                    track: provisional,
+                                    provisional: true,
+                                });
                                 relink_gen = relink_gen.wrapping_add(1);
-                                spawn_relink_lookup(
+                                spawn_metadata_lookup(
                                     reads,
                                     context_uri,
                                     playable,
@@ -557,15 +618,28 @@ impl Deck {
                             None => {}
                         }
                     }
-                    PlayerEvent::Loading { .. }
-                    | PlayerEvent::Stopped { .. }
-                    | PlayerEvent::Unavailable { .. }
-                    | PlayerEvent::EndOfTrack { .. }
-                    | PlayerEvent::SessionDisconnected { .. } => {
-                        relink_gen = relink_gen.wrapping_add(1);
-                        if let Some(track) = pairer.flush() {
-                            emit(Event::TrackChanged { track });
-                        }
+                    PlayerEvent::Loading { ref track_id, .. } => {
+                        current_uri = Some(track_id.to_uri());
+                        current_playing = None;
+                        flush_pending(&mut pairer, &mut relink_gen, &emit);
+                    }
+                    PlayerEvent::Stopped { .. } | PlayerEvent::SessionDisconnected { .. } => {
+                        current_uri = None;
+                        current_playing = None;
+                        flush_pending(&mut pairer, &mut relink_gen, &emit);
+                    }
+                    PlayerEvent::EndOfTrack { .. } => {
+                        flush_pending(&mut pairer, &mut relink_gen, &emit);
+                    }
+                    PlayerEvent::Unavailable { ref track_id, .. }
+                        // Ignore failed preloads of upcoming tracks so they never
+                        // cancel the currently playing track's metadata lookup.
+                        if current_uri
+                            .as_deref()
+                            .is_none_or(|uri| uri == track_id.to_uri()) =>
+                    {
+                        current_playing = None;
+                        flush_pending(&mut pairer, &mut relink_gen, &emit);
                     }
                     _ => {}
                 }
@@ -574,7 +648,10 @@ impl Deck {
                 }
             }
             if let Some(track) = pairer.flush() {
-                emit(Event::TrackChanged { track });
+                emit(Event::TrackChanged {
+                    track,
+                    provisional: false,
+                });
             }
         });
     }
@@ -605,6 +682,16 @@ impl Deck {
     }
 }
 
+fn flush_pending(pairer: &mut RelinkPairer, relink_gen: &mut u64, emit: &Emit) {
+    *relink_gen = relink_gen.wrapping_add(1);
+    if let Some(track) = pairer.flush() {
+        emit(Event::TrackChanged {
+            track,
+            provisional: false,
+        });
+    }
+}
+
 /// Pairs `PlayerEvent::TrackChanged { audio_item }` with the immediately
 /// following `Playing { track_id }` or `Paused { track_id }` emitted by
 /// librespot's `start_playback`, so relinked tracks (`track_id != audio_item.uri`)
@@ -616,7 +703,10 @@ struct RelinkPairer {
 
 #[derive(Debug, PartialEq)]
 enum PairedTrack {
-    Ready(Track),
+    Ready {
+        track: Track,
+        playable: Track,
+    },
     NeedsLookup {
         context_uri: String,
         playable: Track,
@@ -632,22 +722,29 @@ impl RelinkPairer {
     fn on_playing_or_paused(
         &mut self,
         track_uri: &str,
+        accept_language_active: bool,
         cached: impl FnOnce(&str) -> Option<Track>,
     ) -> Option<PairedTrack> {
         let playable = self.pending.take()?;
-        if track_uri == playable.uri {
-            return Some(PairedTrack::Ready(playable));
-        }
         if let Some(original) = cached(track_uri) {
-            return Some(PairedTrack::Ready(Track::relinked_from(
-                original, &playable,
-            )));
+            return Some(PairedTrack::Ready {
+                track: Track::relinked_from(original, &playable),
+                playable,
+            });
         }
-        let provisional = Track::with_context_uri(track_uri.to_owned(), &playable);
-        Some(PairedTrack::NeedsLookup {
-            context_uri: track_uri.to_owned(),
+        if track_uri != playable.uri
+            || (accept_language_active && track_uri.starts_with("spotify:track:"))
+        {
+            let provisional = Track::with_context_uri(track_uri.to_owned(), &playable);
+            return Some(PairedTrack::NeedsLookup {
+                context_uri: track_uri.to_owned(),
+                playable,
+                provisional,
+            });
+        }
+        Some(PairedTrack::Ready {
+            track: playable.clone(),
             playable,
-            provisional,
         })
     }
 
@@ -656,10 +753,10 @@ impl RelinkPairer {
     }
 }
 
-/// Resolves the original track metadata for a relinked song when it was not
-/// already in `Reads`'s cache and sends the result back to `forward_events`
-/// so generation checks and `TrackChanged` emissions stay strictly serialized.
-fn spawn_relink_lookup(
+/// Resolves localized/original track metadata when it was not already in
+/// `Reads`'s cache and sends the result back to `forward_events` so generation
+/// checks and `TrackChanged` emissions stay strictly serialized.
+fn spawn_metadata_lookup(
     reads: Arc<Reads>,
     context_uri: String,
     playable: Track,
@@ -673,10 +770,17 @@ fn spawn_relink_lookup(
         return;
     }
     tokio::spawn(async move {
-        let Ok(mut found) = reads.tracks(&[uri]).await else {
-            return;
+        let found = match reads.tracks(std::slice::from_ref(&uri)).await {
+            Ok(found) => found,
+            Err(_) => {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                let Ok(found) = reads.tracks(std::slice::from_ref(&uri)).await else {
+                    return;
+                };
+                found
+            }
         };
-        if let Some(Some(original)) = found.pop() {
+        if let Some(Some(original)) = found.into_iter().next() {
             let _ = tx.send((generation, Track::relinked_from(original, &playable)));
         }
     });
@@ -936,31 +1040,84 @@ mod tests {
             explicit: false,
         };
 
-        // Normal track passes straight through without linked_uri.
+        // Normal track without Accept-Language passes straight through without linked_uri.
         assert_eq!(pairer.on_track_changed(playable.clone()), None);
         assert_eq!(
-            pairer.on_playing_or_paused("spotify:track:alt", |_| None),
-            Some(PairedTrack::Ready(playable.clone()))
+            pairer.on_playing_or_paused("spotify:track:alt", false, |_| None),
+            Some(PairedTrack::Ready {
+                track: playable.clone(),
+                playable: playable.clone(),
+            })
         );
         // Subsequent Playing/Paused (e.g. pause/resume) does not re-emit TrackChanged.
         assert_eq!(
-            pairer.on_playing_or_paused("spotify:track:alt", |_| None),
+            pairer.on_playing_or_paused("spotify:track:alt", false, |_| None),
             None
+        );
+
+        // Non-relinked track with Accept-Language active uses cached localized metadata if present.
+        let localized_alt = Track {
+            name: "無言的呻吟".into(),
+            ..playable.clone()
+        };
+        assert_eq!(pairer.on_track_changed(playable.clone()), None);
+        assert_eq!(
+            pairer.on_playing_or_paused("spotify:track:alt", true, |uri| {
+                (uri == "spotify:track:alt").then(|| localized_alt.clone())
+            }),
+            Some(PairedTrack::Ready {
+                track: Track::relinked_from(localized_alt, &playable),
+                playable: playable.clone(),
+            })
+        );
+
+        // Uncached non-relinked track with Accept-Language active requests localized lookup
+        // without setting linked_uri.
+        assert_eq!(pairer.on_track_changed(playable.clone()), None);
+        match pairer.on_playing_or_paused("spotify:track:alt", true, |_| None) {
+            Some(PairedTrack::NeedsLookup {
+                context_uri,
+                playable: got_playable,
+                provisional,
+            }) => {
+                assert_eq!(context_uri, "spotify:track:alt");
+                assert_eq!(got_playable, playable);
+                assert_eq!(provisional.uri, "spotify:track:alt");
+                assert_eq!(provisional.linked_uri, None);
+            }
+            other => panic!("expected NeedsLookup, got {other:?}"),
+        }
+
+        // Non-track URI (e.g. episode) does not request localized lookup.
+        let episode = Track {
+            uri: "spotify:episode:ep1".into(),
+            ..playable.clone()
+        };
+        assert_eq!(pairer.on_track_changed(episode.clone()), None);
+        assert_eq!(
+            pairer.on_playing_or_paused("spotify:episode:ep1", true, |_| None),
+            Some(PairedTrack::Ready {
+                track: episode.clone(),
+                playable: episode,
+            })
         );
 
         // Relinked track with cached metadata resolves immediately without network lookup.
         assert_eq!(pairer.on_track_changed(playable.clone()), None);
         let expected = Track::relinked_from(original.clone(), &playable);
         assert_eq!(
-            pairer.on_playing_or_paused("spotify:track:orig", |uri| {
+            pairer.on_playing_or_paused("spotify:track:orig", false, |uri| {
                 (uri == "spotify:track:orig").then(|| original.clone())
             }),
-            Some(PairedTrack::Ready(expected))
+            Some(PairedTrack::Ready {
+                track: expected,
+                playable: playable.clone(),
+            })
         );
 
         // Relinked track without cache emits provisional track with both URIs and requests lookup.
         assert_eq!(pairer.on_track_changed(playable.clone()), None);
-        match pairer.on_playing_or_paused("spotify:track:orig", |_| None) {
+        match pairer.on_playing_or_paused("spotify:track:orig", false, |_| None) {
             Some(PairedTrack::NeedsLookup {
                 context_uri,
                 playable: got_playable,

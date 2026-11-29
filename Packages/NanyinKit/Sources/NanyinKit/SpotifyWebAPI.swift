@@ -53,6 +53,7 @@ public actor SpotifyWebAPI {
     private let transport: HTTPTransport
     private let cooldownStore: any CooldownStore
     private let maxConcurrent: Int
+    private var acceptLanguage: String
     private var inFlight = 0
     private var waiting: [CheckedContinuation<Void, Never>] = []
     private var cooldownUntil: Date?
@@ -61,13 +62,15 @@ public actor SpotifyWebAPI {
         auth: WebAPIAuth,
         session: URLSession = .shared,
         cooldownStore: any CooldownStore = DefaultsCooldownStore(),
-        maxConcurrent: Int = 4
+        maxConcurrent: Int = 4,
+        acceptLanguage: String = MetadataLanguage.system.acceptLanguageHeader()
     ) {
         self.init(
             auth: auth,
             transport: HTTPTransport(session: session),
             cooldownStore: cooldownStore,
-            maxConcurrent: maxConcurrent
+            maxConcurrent: maxConcurrent,
+            acceptLanguage: acceptLanguage
         )
     }
 
@@ -75,13 +78,19 @@ public actor SpotifyWebAPI {
         auth: WebAPIAuth,
         transport: HTTPTransport,
         cooldownStore: any CooldownStore = DefaultsCooldownStore(),
-        maxConcurrent: Int = 4
+        maxConcurrent: Int = 4,
+        acceptLanguage: String = MetadataLanguage.system.acceptLanguageHeader()
     ) {
         self.auth = auth
         self.transport = transport
         self.cooldownStore = cooldownStore
         self.maxConcurrent = maxConcurrent
+        self.acceptLanguage = acceptLanguage.trimmingCharacters(in: .whitespacesAndNewlines)
         cooldownUntil = cooldownStore.load()
+    }
+
+    public func setAcceptLanguage(_ value: String) {
+        acceptLanguage = value.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     public var cooldown: Date? {
@@ -169,6 +178,9 @@ public actor SpotifyWebAPI {
     private func perform(_ request: URLRequest, token: String) async throws -> (Data, HTTPURLResponse) {
         var request = request
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        if !acceptLanguage.isEmpty {
+            request.setValue(acceptLanguage, forHTTPHeaderField: "Accept-Language")
+        }
         let session = try transport.currentSession()
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else {

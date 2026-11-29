@@ -80,12 +80,16 @@ final class Account {
         }
     }
 
-    init(secrets: any SecretStore, transport: HTTPTransport = .shared) {
+    init(
+        secrets: any SecretStore,
+        transport: HTTPTransport = .shared,
+        acceptLanguage: String = MetadataLanguage.system.acceptLanguageHeader()
+    ) {
         let saved = UserDefaults.standard.string(forKey: Self.clientIDKey) ?? ""
         clientID = saved.trimmingCharacters(in: .whitespacesAndNewlines)
         oauth = SpotifyOAuth(transport: transport)
         auth = WebAPIAuth(store: secrets, oauth: oauth)
-        api = SpotifyWebAPI(auth: auth, transport: transport)
+        api = SpotifyWebAPI(auth: auth, transport: transport, acceptLanguage: acceptLanguage)
     }
 
     /// Restores a saved grant: one profile request, no browser.

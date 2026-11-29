@@ -18,8 +18,13 @@ struct LyricsPanel: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.hex(0x282828))
         .overlay(alignment: .leading) { Rectangle().fill(Theme.divider).frame(width: 1) }
-        .onAppear { lyricsModel.load(for: track) }
-        .onChange(of: track?.uri) { lyricsModel.load(for: app.player.track) }
+        .onAppear { lyricsModel.load(for: track, isProvisional: app.player.isTrackProvisional) }
+        .onChange(of: track?.uri) {
+            lyricsModel.load(for: app.player.track, isProvisional: app.player.isTrackProvisional)
+        }
+        .onChange(of: track?.name) {
+            lyricsModel.load(for: app.player.track, isProvisional: app.player.isTrackProvisional)
+        }
     }
 
     private func header(track: CoreTrack?, state: LyricsModel.State) -> some View {

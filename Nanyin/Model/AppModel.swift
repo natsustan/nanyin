@@ -29,6 +29,7 @@ final class AppModel {
     private var showPlaybackOnboarding = false
     private let nowPlaying: NowPlayingBridge?
     @ObservationIgnored private var linkLookupTask: Task<Void, Never>?
+    @ObservationIgnored private var languageChangeTask: Task<Void, Never>?
 
     /// Step 2 of onboarding: right after Web API sign-in on a Premium account
     /// that has never set up playback on this Mac yet.
@@ -55,7 +56,11 @@ final class AppModel {
             : KeychainStore(service: bundleID + ".credentials")
         proxy = ProxyManager(secrets: secrets)
         ImageLoader.shared.transport = proxy.transport
-        account = Account(secrets: secrets, transport: proxy.transport)
+        account = Account(
+            secrets: secrets,
+            transport: proxy.transport,
+            acceptLanguage: settings.effectiveAcceptLanguage
+        )
         session = PlaybackSession(
             secrets: secrets,
             settings: settings,
@@ -73,6 +78,20 @@ final class AppModel {
         navigator.willShow = { [library] route in library.prepare(route) }
         proxy.onPlaybackProxyChanged = { [session] url in session.updateProxy(url) }
         settings.onPlaybackConfigChanged = { [session] in session.applyPlaybackSettings() }
+        settings.onMetadataLanguageChanged = { [weak self] in
+            guard let self else { return }
+            let header = self.settings.effectiveAcceptLanguage
+            URLCache.shared.removeAllCachedResponses()
+            self.player.clearDisplayHints()
+            self.languageChangeTask?.cancel()
+            self.languageChangeTask = Task { [weak self] in
+                guard let self else { return }
+                await self.account.api.setAcceptLanguage(header)
+                guard !Task.isCancelled else { return }
+                self.session.updateMetadataLanguage(header)
+                self.library.reloadForLanguageChange(showing: self.navigator.current)
+            }
+        }
         settings.onCacheCleared = { [lyrics] in lyrics.clearCache() }
         guard !secondaryInstance else { return }
         Self.active = self
@@ -119,6 +138,8 @@ final class AppModel {
     func prepareForTermination() {
         linkLookupTask?.cancel()
         linkLookupTask = nil
+        languageChangeTask?.cancel()
+        languageChangeTask = nil
         session.disconnectForTermination()
     }
 
@@ -178,6 +199,8 @@ final class AppModel {
     func signOut() async {
         linkLookupTask?.cancel()
         linkLookupTask = nil
+        languageChangeTask?.cancel()
+        languageChangeTask = nil
         credits = nil
         showLyrics = false
         showPlaybackOnboarding = false

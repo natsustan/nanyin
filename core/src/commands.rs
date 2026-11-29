@@ -34,6 +34,12 @@ pub enum Command {
     ClearQueue,
     /// Takes over active Spotify Connect playback onto this Mac.
     Transfer,
+    /// Updates `Accept-Language` for catalogue, queue, and playback metadata
+    /// without reconnecting the session.
+    SetLanguage {
+        #[serde(default)]
+        accept_language: Option<String>,
+    },
     /// Start playing a context (playlist, album, artist, Liked Songs) or an
     /// explicit list of tracks. Large lists belong in a context: Spotify
     /// resolves it server-side instead of this device uploading every URI.
@@ -95,6 +101,7 @@ impl Command {
             Self::AddToQueue { uri } => spirc.add_to_queue(SpotifyUri::from_uri(&uri)?),
             Self::ClearQueue => spirc.clear_queue(),
             Self::Transfer => spirc.transfer(None),
+            Self::SetLanguage { .. } => Ok(()),
             Self::Load(load) => {
                 // Commands are ignored while this device is not the active
                 // one; activating while already active is a no-op.
@@ -120,6 +127,15 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<Command>(r#"{"cmd":"transfer"}"#).unwrap(),
             Command::Transfer
+        );
+        assert_eq!(
+            serde_json::from_str::<Command>(
+                r#"{"cmd":"set_language","accept_language":"zh-CN,zh-Hans;q=0.9"}"#,
+            )
+            .unwrap(),
+            Command::SetLanguage {
+                accept_language: Some("zh-CN,zh-Hans;q=0.9".into())
+            }
         );
         let cmd: Command = serde_json::from_str(
             r#"{"cmd":"load","context_uri":"spotify:playlist:abc","start_uri":"spotify:track:x"}"#,

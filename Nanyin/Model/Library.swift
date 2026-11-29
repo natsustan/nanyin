@@ -24,6 +24,9 @@ final class Library {
     private(set) var playlistsLoaded = false
     /// Filled by `prepare` before a route is shown; views only read it.
     @ObservationIgnored private var pages: [Route: PageContent] = [:]
+    /// Bumped whenever cached pages are invalidated (e.g. metadata language change)
+    /// so `RouteView` re-reads `content(for:)` without changing the current route.
+    private(set) var contentVersion = 0
     /// Playlists met outside the library (e.g. Made for You), remembered so
     /// opening one still shows its title and cover.
     private var knownPlaylists: [String: Playlist] = [:]
@@ -36,6 +39,7 @@ final class Library {
     /// Bumped at sign-out; a request's answer applies only to the account
     /// that sent it.
     @ObservationIgnored private var account = 0
+    @ObservationIgnored private var playlistsTask: Task<Void, Never>?
     var accountGeneration: Int { account }
 
     init(api: SpotifyWebAPI, stars: Stars, session: PlaybackSession, history: PlayHistoryStore, notices: Notices) {
@@ -49,11 +53,13 @@ final class Library {
     func signedIn(as username: String, showing route: Route) {
         self.username = username
         prepare(route)
-        Task { await loadPlaylists() }
+        startLoadingPlaylists()
     }
 
     func signedOut() {
         account += 1
+        playlistsTask?.cancel()
+        playlistsTask = nil
         busy = []
         username = nil
         playlists = []
@@ -63,8 +69,16 @@ final class Library {
         knownPlaylists = [:]
     }
 
+    private func startLoadingPlaylists() {
+        playlistsTask?.cancel()
+        playlistsTask = Task { [weak self] in
+            await self?.loadPlaylists()
+        }
+    }
+
     /// Shows each page of playlists as it arrives.
     func loadPlaylists() async {
+        let expectedAccount = self.account
         playlistsError = nil
         playlistsLoaded = false
         var loaded: [Playlist] = []
@@ -72,13 +86,17 @@ final class Library {
         do {
             repeat {
                 let page = try await api.myPlaylists(offset: offset)
+                guard !Task.isCancelled, expectedAccount == self.account else { return }
                 loaded += page.items
                 playlists = loaded
                 offset += page.items.count
                 if page.next == nil || page.items.isEmpty { break }
             } while true
             playlistsLoaded = true
+        } catch is CancellationError {
+            return
         } catch {
+            guard !Task.isCancelled, expectedAccount == self.account else { return }
             playlistsError = error.localizedDescription
         }
     }
@@ -441,7 +459,21 @@ final class Library {
     }
 
     func content(for route: Route) -> PageContent? {
-        pages[route]
+        _ = contentVersion
+        return pages[route]
+    }
+
+    /// Drops cached pages and reloads the currently visible page and sidebar
+    /// playlists after a metadata language change.
+    func reloadForLanguageChange(showing route: Route) {
+        guard username != nil else { return }
+        pages = [:]
+        knownPlaylists = [:]
+        contentVersion += 1
+        prepare(route)
+        if edit == nil && creating == nil && busy.isEmpty {
+            startLoadingPlaylists()
+        }
     }
 
     /// Reloads a cached Saved Albums or Followed Artists page in place so the
