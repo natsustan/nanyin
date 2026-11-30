@@ -41,12 +41,12 @@
                 <cocoa key="scriptRepeating"/>
             </property>
             <property name="repeating track" code="NyRt" type="boolean"
-                      description="Whether the current track plays over and over.">
+                      description="Whether the current track plays over and over. Turning it off turns repeat off.">
                 <cocoa key="scriptRepeatingTrack"/>
             </property>
         </class-extension>
 
-        <class name="track" code="NyTr" description="A Spotify track.">
+        <class name="track" code="NyTr" description="A Spotify track. Read fields from current track as you need them: it always means the track playing at that moment.">
             <cocoa class="NanyinScriptTrack"/>
             <property name="name" code="pnam" type="text" access="r" description="The title of the track."/>
             <property name="artist" code="NyAr" type="text" access="r"

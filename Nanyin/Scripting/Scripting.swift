@@ -3,11 +3,39 @@ import NanyinKit
 
 // AppleScript support (`Resources/Nanyin.sdef`). Cocoa Scripting delivers
 // Apple events on the main thread, so the handlers below run on the main
-// actor; commands that `NSScriptCommand` declares nonisolated assume it.
+// actor; code that `NSScriptCommand` / `NSObject` declare nonisolated
+// assumes it.
 //
 // Everything here goes through the same `Player` / `Stars` calls as the
 // interface: a script is one more pair of hands on the controls, never a
-// way to start traffic on its own.
+// way to start traffic on its own. What the interface would report as a
+// notice fails the script's command instead.
+
+/// Runs `body` with the player, then fails the Apple event being handled
+/// (a command, or the `set` of a property) with whatever the player
+/// reported meanwhile.
+@MainActor
+private func control(_ body: (AppModel, Player) -> Void) {
+    guard let app = AppModel.active, app.account.profile != nil else {
+        failCurrentCommand("Nanyin is not signed in.")
+        return
+    }
+    let reports = app.notices.reportCount
+    body(app, app.player)
+    if app.notices.reportCount != reports {
+        failCurrentCommand(app.notices.message ?? "Nanyin could not do that.")
+    }
+}
+
+@MainActor
+private func failCurrentCommand(_ message: String, number: Int = Int(errAEEventFailed)) {
+    guard let command = NSScriptCommand.current() else { return }
+    command.scriptErrorNumber = number
+    command.scriptErrorString = message
+}
+
+/// `paramErr`: what AppleScript reports for a bad argument value.
+private let badArgument = -50
 
 /// The application's scripting properties, answered by the delegate.
 extension AppDelegate {
@@ -26,17 +54,36 @@ extension AppDelegate {
         scriptPlayer?.track.map(ScriptTrack.init)
     }
 
+    /// Stopped once the core stopped or another device took playback over,
+    /// even though the last track stays on show.
     @objc var scriptPlayerState: NSNumber {
-        let state: String = switch scriptPlayer {
-        case let player? where player.track != nil: player.isPlaying ? "NyPp" : "NyPa"
-        default: "NyPs"
+        let state = if let player = scriptPlayer, player.track != nil, !player.playingElsewhere {
+            if player.isPlaying || player.isLoading {
+                "NyPp"
+            } else if player.activeTrackURI == nil {
+                "NyPs"
+            } else {
+                "NyPa"
+            }
+        } else {
+            "NyPs"
         }
         return NSNumber(value: fourCharCode(state))
     }
 
     @objc var scriptPlayerPosition: Double {
         get { Double(scriptPlayer?.position.current() ?? 0) / 1000 }
-        set { scriptPlayer?.seek(to: Int((max(0, newValue) * 1000).rounded())) }
+        set {
+            guard newValue.isFinite else {
+                failCurrentCommand("The position must be a number of seconds.", number: badArgument)
+                return
+            }
+            control { _, player in
+                guard let track = player.track else { return }
+                let seconds = min(max(0, newValue), Double(track.durationMs) / 1000)
+                player.seek(to: Int((seconds * 1000).rounded()))
+            }
+        }
     }
 
     @objc var scriptSoundVolume: Int {
@@ -46,35 +93,40 @@ extension AppDelegate {
         }
         set {
             let percent = Double(min(100, max(0, newValue))) / 100
-            scriptPlayer?.setVolume(UInt16((percent * Double(UInt16.max)).rounded()), final: true)
+            control { _, player in
+                player.setVolume(UInt16((percent * Double(UInt16.max)).rounded()), final: true)
+            }
         }
     }
 
     @objc var scriptShuffling: Bool {
         get { scriptPlayer?.shuffle ?? false }
-        set { scriptPlayer?.setShuffle(newValue) }
+        set { control { _, player in player.setShuffle(newValue) } }
     }
 
     @objc var scriptRepeating: Bool {
         get { (scriptPlayer?.repeatMode ?? .off) != .off }
         set {
-            guard let player = scriptPlayer else { return }
-            if !newValue {
-                player.setRepeat(.off)
-            } else if player.repeatMode == .off {
-                player.setRepeat(.context)
+            control { _, player in
+                if !newValue {
+                    player.setRepeat(.off)
+                } else if player.repeatMode == .off {
+                    player.setRepeat(.context)
+                }
             }
         }
     }
 
+    /// Turning it off turns repeat off, as the repeat button's cycle does.
     @objc var scriptRepeatingTrack: Bool {
         get { scriptPlayer?.repeatMode == .track }
         set {
-            guard let player = scriptPlayer else { return }
-            if newValue {
-                player.setRepeat(.track)
-            } else if player.repeatMode == .track {
-                player.setRepeat(.context)
+            control { _, player in
+                if newValue {
+                    player.setRepeat(.track)
+                } else if player.repeatMode == .track {
+                    player.setRepeat(.off)
+                }
             }
         }
     }
@@ -84,7 +136,9 @@ private func fourCharCode(_ code: String) -> UInt32 {
     code.utf8.reduce(0) { $0 << 8 | UInt32($1) }
 }
 
-/// A snapshot of the current track; `starred` reads and writes live.
+/// The current track. Its specifier is `current track of application`, so
+/// a script holding one reads (and stars) whatever plays when it asks,
+/// as with Spotify for Mac.
 @objc(NanyinScriptTrack)
 final class ScriptTrack: NSObject {
     @objc let name: String
@@ -118,19 +172,25 @@ final class ScriptTrack: NSObject {
         return "https://open.spotify.com/\(kind)/\(target.id)"
     }
 
-    /// Asking about a track Nanyin has not looked up yet answers missing
-    /// value and looks it up, batched like the star column does.
+    /// Missing value until Nanyin knows. Asking looks the track up once;
+    /// polling never repeats a lookup that failed.
     @objc var starred: NSNumber? {
         get {
             let uri = uri
             guard uri.hasPrefix("spotify:track:") else { return nil }
-            let starred = MainActor.assumeIsolated { AppModel.active?.stars.isStarred(uri) }
+            let starred = MainActor.assumeIsolated { AppModel.active?.stars.isStarredAskingOnce(uri) }
             return starred.map { NSNumber(value: $0) }
         }
         set {
             let uri = uri
-            guard let starred = newValue?.boolValue, uri.hasPrefix("spotify:track:") else { return }
-            MainActor.assumeIsolated { AppModel.active?.stars.set(uri, starred: starred) }
+            let starred = newValue?.boolValue
+            MainActor.assumeIsolated {
+                guard let starred, uri.hasPrefix("spotify:track:") else {
+                    failCurrentCommand("Only songs can be starred.", number: badArgument)
+                    return
+                }
+                control { app, _ in app.stars.set(uri, starred: starred) }
+            }
         }
     }
 
@@ -142,62 +202,45 @@ final class ScriptTrack: NSObject {
 
 // MARK: Commands
 
-/// Runs `body` with the player of a signed-in, connected session, or fails
-/// the command with a message the script can show.
 private extension NSScriptCommand {
-    func withPlayer(_ body: @MainActor (Player) -> Void) -> Any? {
-        let failure: String? = MainActor.assumeIsolated {
-            guard let app = AppModel.active, app.account.profile != nil else {
-                return "Nanyin is not signed in."
-            }
-            guard app.session.isReady else {
-                return "Nanyin's playback is not connected."
-            }
-            body(app.player)
-            return nil
-        }
-        if let failure { fail(failure) }
+    func run(_ body: @MainActor (Player) -> Void) -> Any? {
+        MainActor.assumeIsolated { control { _, player in body(player) } }
         return nil
-    }
-
-    func fail(_ message: String, number: Int = Int(errAEEventFailed)) {
-        scriptErrorNumber = number
-        scriptErrorString = message
     }
 }
 
 @objc(NanyinNextTrackCommand)
 final class NextTrackCommand: NSScriptCommand {
     override func performDefaultImplementation() -> Any? {
-        withPlayer { player in player.next() }
+        run { $0.next() }
     }
 }
 
 @objc(NanyinPreviousTrackCommand)
 final class PreviousTrackCommand: NSScriptCommand {
     override func performDefaultImplementation() -> Any? {
-        withPlayer { player in player.previous() }
+        run { $0.previous() }
     }
 }
 
 @objc(NanyinPlayPauseCommand)
 final class PlayPauseCommand: NSScriptCommand {
     override func performDefaultImplementation() -> Any? {
-        withPlayer { player in player.togglePlayPause() }
+        run { $0.togglePlayPause() }
     }
 }
 
 @objc(NanyinPauseCommand)
 final class PauseCommand: NSScriptCommand {
     override func performDefaultImplementation() -> Any? {
-        withPlayer { player in player.pause() }
+        run { $0.pause() }
     }
 }
 
 @objc(NanyinPlayCommand)
 final class PlayCommand: NSScriptCommand {
     override func performDefaultImplementation() -> Any? {
-        withPlayer { player in player.resume() }
+        run { $0.resume() }
     }
 }
 
@@ -206,25 +249,36 @@ final class PlayCommand: NSScriptCommand {
 @objc(NanyinPlayTrackCommand)
 final class PlayTrackCommand: NSScriptCommand {
     override func performDefaultImplementation() -> Any? {
-        guard let raw = directParameter as? String, let item = Playable(raw) else {
-            fail("Expected a Spotify URI or open.spotify.com link.", number: NSArgumentsWrongScriptError)
-            return nil
-        }
-        var context: Playable?
-        if let rawContext = evaluatedArguments?["context"] as? String {
-            guard let parsed = Playable(rawContext), parsed.isContext else {
-                fail("The context must be an album, artist, playlist or Liked Songs.", number: NSArgumentsWrongScriptError)
+        let rawItem = directParameter as? String
+        let rawContext = evaluatedArguments?["context"] as? String
+        let failure: String? = MainActor.assumeIsolated {
+            guard let item = rawItem.flatMap(Playable.init) else {
+                return "Expected a Spotify URI or open.spotify.com link."
+            }
+            guard let rawContext else {
+                control { _, player in
+                    if item.isContext {
+                        player.play(contextURI: item.uri)
+                    } else {
+                        player.play(trackURI: item.uri)
+                    }
+                }
                 return nil
             }
-            context = parsed
-        }
-        return withPlayer { player in
-            switch (item.isContext, context) {
-            case (false, let context?): player.play(trackURI: item.uri, inContext: context.uri)
-            case (false, nil): player.play(trackURI: item.uri)
-            case (true, _): player.play(contextURI: item.uri)
+            guard !item.isContext else {
+                return "Only a song can play in a context."
             }
+            guard let context = Playable(rawContext), context.isContext else {
+                return "The context must be an album, artist, playlist or Liked Songs."
+            }
+            control { _, player in player.play(trackURI: item.uri, inContext: context.uri) }
+            return nil
         }
+        if let failure {
+            scriptErrorNumber = badArgument
+            scriptErrorString = failure
+        }
+        return nil
     }
 }
 

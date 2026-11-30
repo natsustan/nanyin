@@ -52,9 +52,8 @@ tell application "Nanyin"
     set shuffling to true
     set repeating to true          -- repeat the context; `repeating track` repeats one song
     if player state is playing then
-        set t to current track
-        set starred of t to true   -- add to Liked Songs
-        return (name of t) & " — " & (artist of t) & " · " & (share url of t)
+        set starred of current track to true   -- add to Liked Songs
+        return (name of current track) & " — " & (artist of current track)
     end if
     play track "spotify:track:4uLU6hMCjMI75M1A2tKUQC"
     play track "https://open.spotify.com/album/1DFixLWuPkv3KT3TnV35m3"
@@ -62,7 +61,7 @@ tell application "Nanyin"
 end tell
 ```
 
-`current track` has `name`, `artist`, `album`, `id` / `spotify url` (the `spotify:` URI), `share url`, `album id`, `artwork url`, `duration` (ms), `explicit` and `starred`. Commands report an error when Nanyin is not signed in or playback is not connected. The first time a script controls Nanyin, macOS asks you to allow it (**System Settings → Privacy & Security → Automation**).
+`current track` has `name`, `artist`, `album`, `id` / `spotify url` (the `spotify:` URI), `share url`, `album id`, `artwork url`, `duration` (ms), `explicit` and `starred`. Like Spotify's, it always means the track playing when the script asks, even when kept in a variable. Commands and property changes report an error when Nanyin cannot carry them out (not signed in, playback not set up, and so on). The first time a script controls Nanyin, macOS asks you to allow it (**System Settings → Privacy & Security → Automation**).
 
 ## Known Limitations
 
