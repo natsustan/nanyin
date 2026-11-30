@@ -266,6 +266,8 @@ enum CoreCommand: Encodable, Equatable {
         var startIndex: Int?
         var positionMs = 0
         var shuffle: Bool?
+        var repeatContext = false
+        var repeatTrack = false
 
         enum CodingKeys: String, CodingKey {
             case contextURI = "context_uri"
@@ -274,6 +276,8 @@ enum CoreCommand: Encodable, Equatable {
             case startIndex = "start_index"
             case positionMs = "position_ms"
             case shuffle
+            case repeatContext = "repeat_context"
+            case repeatTrack = "repeat_track"
         }
     }
 

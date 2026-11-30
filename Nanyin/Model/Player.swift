@@ -77,6 +77,11 @@ final class Player {
     @ObservationIgnored private var volumeDrag: (lastSent: Date, pending: Task<Void, Never>?)?
     /// Suppresses late `.volume` echoes from earlier drag ticks right after a final value is sent.
     @ObservationIgnored private var volumeEchoIgnoreUntil = Date.distantPast
+    /// The last shuffle and repeat settings sent. Until the core reports
+    /// them, its reports are echoes of earlier commands (a repeat command
+    /// also reports a half-applied state on its way) and are not shown.
+    @ObservationIgnored private var awaitedShuffle: Awaited<Bool>?
+    @ObservationIgnored private var awaitedRepeat: Awaited<Repeat>?
     @ObservationIgnored private var unmutedVolume: UInt16 = Player.savedVolume > 0
         ? Player.savedVolume
         : UInt16(Double(UInt16.max) * 0.7)
@@ -212,6 +217,11 @@ final class Player {
 
     @discardableResult
     private func start(_ load: CoreCommand.Load, uri: String?, contextURI: String? = nil) -> Bool {
+        // A load resets the core's shuffle and repeat unless it carries them.
+        var load = load
+        load.shuffle = load.shuffle ?? shuffle
+        load.repeatContext = repeatMode != .off
+        load.repeatTrack = repeatMode == .track
         guard send(.load(load)) else { return false }
         resumePoint = nil
         requestedURI = uri
@@ -312,6 +322,7 @@ final class Player {
     func toggleShuffle() {
         guard send(.shuffle(!shuffle)) else { return }
         shuffle.toggle()
+        awaitedShuffle = Awaited(shuffle)
     }
 
     func cycleRepeat() {
@@ -321,6 +332,7 @@ final class Player {
     func setRepeat(_ mode: Repeat) {
         guard mode != repeatMode, send(.repeat(context: mode != .off, track: mode == .track)) else { return }
         repeatMode = mode
+        awaitedRepeat = Awaited(mode)
     }
 
     func setShuffle(_ on: Bool) {
@@ -421,9 +433,10 @@ final class Player {
                 UserDefaults.standard.set(Int(value), forKey: Self.volumeKey)
             }
         case .shuffle(let on):
-            shuffle = on
+            if Awaited.accepts(on, awaiting: &awaitedShuffle) { shuffle = on }
         case .repeat(let context, let track):
-            repeatMode = track ? .track : context ? .context : .off
+            let mode: Repeat = track ? .track : context ? .context : .off
+            if Awaited.accepts(mode, awaiting: &awaitedRepeat) { repeatMode = mode }
         case .queue(let context, let tracks, let manualCount):
             let resolved = context.isEmpty ? nil : context
             contextURI = resolved
@@ -558,6 +571,32 @@ final class Player {
         listen.recorded = true
         listen.timer = nil
         onTrackCounted(track)
+    }
+}
+
+/// A setting sent to the core and not yet reported back.
+private struct Awaited<Value: Equatable> {
+    /// After this long a report is shown whatever it says: the core may have
+    /// ignored the command, or another device changed the setting since.
+    private static var patience: TimeInterval { 2 }
+
+    let value: Value
+    let until: Date
+
+    init(_ value: Value) {
+        self.value = value
+        until = .now.addingTimeInterval(Self.patience)
+    }
+
+    /// Whether a report of `value` should be shown. The report of the awaited
+    /// value ends the wait; reports before it are echoes of older commands.
+    static func accepts(_ value: Value, awaiting awaited: inout Awaited?) -> Bool {
+        guard let pending = awaited else { return true }
+        if value == pending.value || Date.now >= pending.until {
+            awaited = nil
+            return true
+        }
+        return false
     }
 }
 
