@@ -55,21 +55,38 @@ pub struct Load {
     pub start_uri: Option<String>,
     pub start_index: Option<u32>,
     pub position_ms: u32,
+    /// The listener's shuffle and repeat settings. Spirc resets all three on
+    /// every load without reporting it, so they travel with the load.
     pub shuffle: Option<bool>,
+    pub repeat_context: bool,
+    pub repeat_track: bool,
 }
 
 impl Load {
+    /// A plain list with a chosen start loads in order and is shuffled
+    /// after: the chosen track plays and the rest follow shuffled, as in
+    /// Spotify (spotifast found loading such a list shuffled misplaces the
+    /// start).
+    fn shuffles_after_load(&self) -> bool {
+        self.shuffle == Some(true)
+            && self.context_uri.is_none()
+            && (self.start_uri.is_some() || self.start_index.is_some())
+    }
+
+    fn options(&self) -> Options {
+        Options {
+            shuffle: self.shuffle == Some(true) && !self.shuffles_after_load(),
+            repeat: self.repeat_context,
+            repeat_track: self.repeat_track,
+        }
+    }
+
     fn request(self) -> LoadRequest {
+        let context_options = Some(LoadContextOptions::Options(self.options()));
         let playing_track = self
             .start_uri
             .map(PlayingTrack::Uri)
             .or(self.start_index.map(PlayingTrack::Index));
-        let context_options = self.shuffle.map(|shuffle| {
-            LoadContextOptions::Options(Options {
-                shuffle,
-                ..Options::default()
-            })
-        });
         let options = LoadRequestOptions {
             start_playing: true,
             seek_to: self.position_ms,
@@ -106,7 +123,12 @@ impl Command {
                 // Commands are ignored while this device is not the active
                 // one; activating while already active is a no-op.
                 spirc.activate()?;
-                spirc.load(load.request())
+                let shuffle_after = load.shuffles_after_load();
+                spirc.load(load.request())?;
+                if shuffle_after {
+                    spirc.shuffle(true)?;
+                }
+                Ok(())
             }
         }
     }
@@ -149,5 +171,38 @@ mod tests {
                 ..Load::default()
             })
         );
+    }
+
+    #[test]
+    fn a_load_carries_shuffle_and_repeat() {
+        let load: Load = serde_json::from_str(
+            r#"{"context_uri":"spotify:album:a","shuffle":true,"repeat_context":true,"repeat_track":true}"#,
+        )
+        .unwrap();
+        assert!(!load.shuffles_after_load());
+        let options = load.options();
+        assert!(options.shuffle && options.repeat && options.repeat_track);
+
+        let plain = Load::default().options();
+        assert!(!plain.shuffle && !plain.repeat && !plain.repeat_track);
+    }
+
+    #[test]
+    fn a_shuffled_list_with_a_chosen_start_shuffles_after_loading() {
+        let list = Load {
+            track_uris: vec!["spotify:track:a".into(), "spotify:track:b".into()],
+            start_uri: Some("spotify:track:b".into()),
+            shuffle: Some(true),
+            ..Load::default()
+        };
+        assert!(list.shuffles_after_load());
+        assert!(!list.options().shuffle);
+
+        let unchosen = Load {
+            start_uri: None,
+            ..list
+        };
+        assert!(!unchosen.shuffles_after_load());
+        assert!(unchosen.options().shuffle);
     }
 }
