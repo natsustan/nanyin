@@ -15,6 +15,8 @@ final class Stars {
     @ObservationIgnored private var wanted: [String] = []
     @ObservationIgnored private var pending: Set<String> = []
     @ObservationIgnored private var flush: Task<Void, Never>?
+    /// Tracks a poller has had looked up once already (`isStarredAskingOnce`).
+    @ObservationIgnored private var askedOnce: Set<String> = []
     private let api: SpotifyWebAPI
 
     /// The contains endpoint's batch limit.
@@ -31,6 +33,15 @@ final class Stars {
         return nil
     }
 
+    /// Like `isStarred`, but looks a track up at most once however often it
+    /// is asked, for callers that poll (scripts): a failing lookup is not
+    /// retried every poll.
+    func isStarredAskingOnce(_ uri: String) -> Bool? {
+        if let answer = known[uri] { return answer }
+        if askedOnce.insert(uri).inserted { want(uri) }
+        return nil
+    }
+
     /// Records answers that came with other data (Liked Songs rows).
     func learn(_ uris: [String], starred: Bool) {
         for uri in uris { known[uri] = starred }
@@ -38,15 +49,25 @@ final class Stars {
     }
 
     func toggle(_ uri: String) {
-        let starred = !(known[uri] ?? false)
+        set(uri, starred: !(known[uri] ?? false))
+    }
+
+    /// Always asks Spotify, even when the answer looks known already: it may
+    /// have changed on another device since. Shows the change at once; the
+    /// returned task answers whether Spotify took it (false: reverted).
+    @discardableResult
+    func set(_ uri: String, starred: Bool) -> Task<Bool, Never> {
+        let previous = known[uri]
         known[uri] = starred
         version += 1
-        Task {
+        return Task {
             do {
                 if starred { try await api.save([uri]) } else { try await api.remove([uri]) }
+                return true
             } catch {
-                known[uri] = !starred
+                known[uri] = previous
                 version += 1
+                return false
             }
         }
     }
@@ -55,6 +76,7 @@ final class Stars {
         flush?.cancel()
         flush = nil
         known = [:]
+        askedOnce = []
         wanted = []
         pending = []
         version += 1

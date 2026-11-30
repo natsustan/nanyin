@@ -32,6 +32,10 @@
 	<string>8gV/YIqDkVoTxKSLZtTCk4uGP/gbUe7PqNBH9vd89sY=</string>
 	<key>SUEnableAutomaticChecks</key>
 	<true/>
+	<key>NSAppleScriptEnabled</key>
+	<true/>
+	<key>OSAScriptingDefinition</key>
+	<string>Nanyin.sdef</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>NSAppTransportSecurity</key>

@@ -6,7 +6,12 @@ import Observation
 @Observable
 final class Notices {
     private(set) var message: String?
+    /// Counts reports, so a caller can tell whether its own action failed.
+    @ObservationIgnored private(set) var reportCount = 0
 
-    func report(_ message: String) { self.message = message }
+    func report(_ message: String) {
+        self.message = message
+        reportCount += 1
+    }
     func dismiss() { message = nil }
 }

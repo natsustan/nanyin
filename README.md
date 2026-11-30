@@ -40,6 +40,29 @@ Nanyin never sees your Spotify password; OAuth tokens and playback credentials a
 - **Synced Lyrics**: On-demand synced lyrics panel (`⌘⇧L`) with click-to-seek, powered by Spotify's lyrics service over your playback session with [LRCLIB](https://lrclib.net) fallback and local caching.
 - **Settings (`⌘,`)**: Audio quality, volume normalization, custom Connect device name, HTTP/SOCKS5 proxy configuration, cache management, and one-click log access.
 
+## AppleScript & Automation
+
+Nanyin is scriptable, so launchers like Raycast or Alfred, and tools like BetterTouchTool, Shortcuts or `osascript`, can control it. Its terms match Spotify for Mac's dictionary, so existing Spotify scripts work once you change `"Spotify"` to `"Nanyin"`. To see the full dictionary, open **Script Editor → File → Open Dictionary… → Nanyin**.
+
+```applescript
+tell application "Nanyin"
+    playpause                      -- also: play, pause, next track, previous track
+    set sound volume to 60         -- 0…100
+    set player position to 90      -- seconds
+    set shuffling to true
+    set repeating to true          -- repeat the context; `repeating track` repeats one song
+    if player state is playing then
+        set starred of current track to true   -- add to Liked Songs
+        return (name of current track) & " — " & (artist of current track)
+    end if
+    play track "spotify:track:4uLU6hMCjMI75M1A2tKUQC"
+    play track "https://open.spotify.com/album/1DFixLWuPkv3KT3TnV35m3"
+    play track "spotify:track:…" in context "spotify:playlist:…"
+end tell
+```
+
+`current track` has `name`, `artist`, `album`, `id` / `spotify url` (the `spotify:` URI), `share url`, `album id`, `artwork url`, `duration` (ms), `explicit` and `starred`. Like Spotify's, it always means the track playing when the script asks, even when kept in a variable. Commands and property changes report an error when Nanyin cannot carry them out (not signed in, playback not set up, and so on). The first time a script controls Nanyin, macOS asks you to allow it (**System Settings → Privacy & Security → Automation**).
+
 ## Known Limitations
 
 - **Spotify Free accounts are not supported** (Spotify requires Premium for playback and personal Development Mode apps).
