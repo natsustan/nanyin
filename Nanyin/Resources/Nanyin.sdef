@@ -1,0 +1,109 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE dictionary SYSTEM "file://localhost/System/Library/DTDs/sdef.dtd">
+<!--
+  Terms follow Spotify for Mac's dictionary, so scripts written for it
+  (Raycast, Alfred, BetterTouchTool…) work after renaming the application.
+-->
+<dictionary title="Nanyin Terminology" xmlns:xi="http://www.w3.org/2003/XInclude">
+    <xi:include href="file:///System/Library/ScriptingDefinitions/CocoaStandard.sdef"
+                xpointer="xpointer(/dictionary/suite)"/>
+
+    <suite name="Nanyin Suite" code="Nnyn" description="Control playback in Nanyin.">
+        <enumeration name="player state" code="NyPS">
+            <enumerator name="stopped" code="NyPs" description="Nothing is loaded."/>
+            <enumerator name="playing" code="NyPp" description="A track is playing."/>
+            <enumerator name="paused" code="NyPa" description="A track is loaded but paused."/>
+        </enumeration>
+
+        <class-extension extends="application" description="Nanyin's top-level scripting object.">
+            <property name="current track" code="NyCT" type="track" access="r"
+                      description="The track that is playing or paused.">
+                <cocoa key="scriptCurrentTrack"/>
+            </property>
+            <property name="player state" code="NyPS" type="player state" access="r"
+                      description="Whether a track is playing, paused or nothing is loaded.">
+                <cocoa key="scriptPlayerState"/>
+            </property>
+            <property name="player position" code="NyPo" type="real"
+                      description="Position in the current track, in seconds.">
+                <cocoa key="scriptPlayerPosition"/>
+            </property>
+            <property name="sound volume" code="NyVo" type="integer"
+                      description="Playback volume, 0 to 100.">
+                <cocoa key="scriptSoundVolume"/>
+            </property>
+            <property name="shuffling" code="NySh" type="boolean"
+                      description="Whether the context plays in random order.">
+                <cocoa key="scriptShuffling"/>
+            </property>
+            <property name="repeating" code="NyRe" type="boolean"
+                      description="Whether the context starts over when it ends.">
+                <cocoa key="scriptRepeating"/>
+            </property>
+            <property name="repeating track" code="NyRt" type="boolean"
+                      description="Whether the current track plays over and over.">
+                <cocoa key="scriptRepeatingTrack"/>
+            </property>
+        </class-extension>
+
+        <class name="track" code="NyTr" description="A Spotify track.">
+            <cocoa class="NanyinScriptTrack"/>
+            <property name="name" code="pnam" type="text" access="r" description="The title of the track."/>
+            <property name="artist" code="NyAr" type="text" access="r"
+                      description="The track's artists, separated by commas."/>
+            <property name="album" code="NyAl" type="text" access="r" description="The album of the track."/>
+            <property name="id" code="ID  " type="text" access="r"
+                      description="The track's Spotify URI (spotify:track:…).">
+                <cocoa key="uri"/>
+            </property>
+            <property name="spotify url" code="NyUr" type="text" access="r"
+                      description="The track's Spotify URI (spotify:track:…).">
+                <cocoa key="uri"/>
+            </property>
+            <property name="share url" code="NyLk" type="text" access="r"
+                      description="The track's https://open.spotify.com link.">
+                <cocoa key="shareURL"/>
+            </property>
+            <property name="album id" code="NyAi" type="text" access="r"
+                      description="The album's Spotify URI.">
+                <cocoa key="albumURI"/>
+            </property>
+            <property name="artwork url" code="NyAw" type="text" access="r"
+                      description="The URL of the album cover.">
+                <cocoa key="artworkURL"/>
+            </property>
+            <property name="duration" code="NyDu" type="integer" access="r"
+                      description="The length of the track, in milliseconds."/>
+            <property name="explicit" code="NyEx" type="boolean" access="r"/>
+            <property name="starred" code="NySt" type="boolean"
+                      description="Whether the track is in Liked Songs; missing value until Nanyin knows.">
+            </property>
+        </class>
+
+        <command name="next track" code="NynyNext" description="Skip to the next track.">
+            <cocoa class="NanyinNextTrackCommand"/>
+        </command>
+        <command name="previous track" code="NynyPrev"
+                 description="Restart the track, or go to the previous one if it just began.">
+            <cocoa class="NanyinPreviousTrackCommand"/>
+        </command>
+        <command name="playpause" code="NynyPlPs" description="Toggle play and pause.">
+            <cocoa class="NanyinPlayPauseCommand"/>
+        </command>
+        <command name="pause" code="NynyPaus" description="Pause playback.">
+            <cocoa class="NanyinPauseCommand"/>
+        </command>
+        <command name="play" code="NynyPlay" description="Resume playback.">
+            <cocoa class="NanyinPlayCommand"/>
+        </command>
+        <command name="play track" code="NynyPlTr"
+                 description="Play a track, album, artist or playlist by Spotify URI or open.spotify.com link.">
+            <cocoa class="NanyinPlayTrackCommand"/>
+            <direct-parameter type="text" description="What to play."/>
+            <parameter name="in context" code="NyCx" type="text" optional="yes"
+                       description="A playlist, album, artist or Liked Songs URI to play the track inside.">
+                <cocoa key="context"/>
+            </parameter>
+        </command>
+    </suite>
+</dictionary>

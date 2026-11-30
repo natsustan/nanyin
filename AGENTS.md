@@ -11,6 +11,7 @@ era). Swift/SwiftUI app, librespot (Rust) for playback.
 | `Packages/NanyinKit/` | Swift package, testable without the app: OAuth (PKCE + loopback), Keychain, Web API client, reconnect policy. |
 | `Nanyin/Playback/` | Swift side of the core ABI (`PlaybackEngine`, message types). |
 | `Nanyin/Model/` | `@Observable` models: `Account`, `PlaybackSession`, `Player`, `Library`, `Navigator`, `TrackList`, wired in `AppModel`. |
+| `Nanyin/Scripting/` | AppleScript: `Resources/Nanyin.sdef` (terms follow Spotify for Mac's dictionary) and its Cocoa Scripting handlers, which call the same `Player`/`Stars` methods as the UI. |
 | `Nanyin/UI/` | `Chrome/` (Aqua window parts), `Shell/` (window, toolbar, sidebar, player bar), `Tracks/` (the NSTableView track table), `Pages/`. |
 | `research-repos/` | Git-ignored reference checkouts (spotifast, librespot). |
 
