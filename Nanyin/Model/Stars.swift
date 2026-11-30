@@ -53,17 +53,21 @@ final class Stars {
     }
 
     /// Always asks Spotify, even when the answer looks known already: it may
-    /// have changed on another device since.
-    func set(_ uri: String, starred: Bool) {
+    /// have changed on another device since. Shows the change at once; the
+    /// returned task answers whether Spotify took it (false: reverted).
+    @discardableResult
+    func set(_ uri: String, starred: Bool) -> Task<Bool, Never> {
         let previous = known[uri]
         known[uri] = starred
         version += 1
-        Task {
+        return Task {
             do {
                 if starred { try await api.save([uri]) } else { try await api.remove([uri]) }
+                return true
             } catch {
                 known[uri] = previous
                 version += 1
+                return false
             }
         }
     }

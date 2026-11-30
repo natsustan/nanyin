@@ -189,7 +189,19 @@ final class ScriptTrack: NSObject {
                     failCurrentCommand("Only songs can be starred.", number: badArgument)
                     return
                 }
-                control { app, _ in app.stars.set(uri, starred: starred) }
+                control { app, _ in
+                    let update = app.stars.set(uri, starred: starred)
+                    // The `set` answers once Spotify has: a refused change fails it.
+                    guard let command = NSScriptCommand.current() else { return }
+                    command.suspendExecution()
+                    Task { @MainActor in
+                        if await !update.value {
+                            command.scriptErrorNumber = Int(errAEEventFailed)
+                            command.scriptErrorString = "Spotify did not save the change."
+                        }
+                        command.resumeExecution(withResult: nil)
+                    }
+                }
             }
         }
     }
