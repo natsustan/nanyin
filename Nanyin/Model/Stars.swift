@@ -38,7 +38,11 @@ final class Stars {
     }
 
     func toggle(_ uri: String) {
-        let starred = !(known[uri] ?? false)
+        set(uri, starred: !(known[uri] ?? false))
+    }
+
+    func set(_ uri: String, starred: Bool) {
+        guard known[uri] != starred else { return }
         known[uri] = starred
         version += 1
         Task {

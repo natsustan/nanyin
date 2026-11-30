@@ -144,6 +144,12 @@ final class Player {
         start(.init(trackURIs: [trackURI], startURI: trackURI), uri: trackURI, contextURI: nil)
     }
 
+    /// Plays `trackURI` inside `contextURI` (a playlist, album, artist or
+    /// Liked Songs), resolved by Spotify.
+    func play(trackURI: String, inContext contextURI: String) {
+        start(.init(contextURI: contextURI, startURI: trackURI), uri: trackURI, contextURI: contextURI)
+    }
+
     /// Maximum number of tracks uploaded directly in a `Load` command;
     /// larger lists always play by Spotify context URI.
     static let maxDirectTrackLoad = 50
@@ -309,9 +315,17 @@ final class Player {
     }
 
     func cycleRepeat() {
-        let next = repeatMode.next
-        guard send(.repeat(context: next != .off, track: next == .track)) else { return }
-        repeatMode = next
+        setRepeat(repeatMode.next)
+    }
+
+    func setRepeat(_ mode: Repeat) {
+        guard mode != repeatMode, send(.repeat(context: mode != .off, track: mode == .track)) else { return }
+        repeatMode = mode
+    }
+
+    func setShuffle(_ on: Bool) {
+        guard on != shuffle else { return }
+        toggleShuffle()
     }
 
     func addToQueue(_ uri: String) {
