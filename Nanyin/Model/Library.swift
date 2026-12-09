@@ -13,11 +13,31 @@ enum PageContent {
     case artists(Pager<Artist, String?>)
 }
 
-/// The signed-in account's playlists, and the content of every page opened.
+/// One row of the sidebar's library list.
+enum SidebarItem: Identifiable {
+    case playlist(Playlist)
+    case album(Album)
+
+    var id: String { uri }
+
+    var uri: String {
+        switch self {
+        case .playlist(let playlist): playlist.uri
+        case .album(let album): album.uri
+        }
+    }
+}
+
+/// The signed-in account's playlists and saved albums, and the content of
+/// every page opened.
 @MainActor
 @Observable
 final class Library {
     private(set) var playlists: [Playlist] = []
+    /// Newest saved first, as Spotify lists them.
+    private(set) var savedAlbums: [SavedAlbum] = []
+    /// Contexts played lately, which lead the sidebar.
+    let recents: RecentContextsStore
     private(set) var playlistsError: String?
     /// Every page has arrived. Until then each page replaces the list, so
     /// it cannot be edited.
@@ -40,13 +60,22 @@ final class Library {
     /// that sent it.
     @ObservationIgnored private var account = 0
     @ObservationIgnored private var playlistsTask: Task<Void, Never>?
+    @ObservationIgnored private var albumsTask: Task<Void, Never>?
     var accountGeneration: Int { account }
 
-    init(api: SpotifyWebAPI, stars: Stars, session: PlaybackSession, history: PlayHistoryStore, notices: Notices) {
+    init(
+        api: SpotifyWebAPI,
+        stars: Stars,
+        session: PlaybackSession,
+        history: PlayHistoryStore,
+        recents: RecentContextsStore,
+        notices: Notices
+    ) {
         self.api = api
         self.stars = stars
         self.session = session
         self.history = history
+        self.recents = recents
         self.notices = notices
     }
 
@@ -54,15 +83,19 @@ final class Library {
         self.username = username
         prepare(route)
         startLoadingPlaylists()
+        startLoadingAlbums()
     }
 
     func signedOut() {
         account += 1
         playlistsTask?.cancel()
         playlistsTask = nil
+        albumsTask?.cancel()
+        albumsTask = nil
         busy = []
         username = nil
         playlists = []
+        savedAlbums = []
         playlistsLoaded = false
         edit = nil
         pages = [:]
@@ -99,6 +132,106 @@ final class Library {
             guard !Task.isCancelled, expectedAccount == self.account else { return }
             playlistsError = error.localizedDescription
         }
+    }
+
+    private func startLoadingAlbums() {
+        albumsTask?.cancel()
+        albumsTask = Task { [weak self] in
+            await self?.loadSavedAlbums()
+        }
+    }
+
+    /// Saved albums, singles and EPs, shown page by page as they arrive.
+    /// A failure keeps what arrived; the Albums page reports errors.
+    private func loadSavedAlbums() async {
+        let expectedAccount = self.account
+        var loaded: [SavedAlbum] = []
+        var offset = 0
+        do {
+            repeat {
+                let page = try await api.savedAlbums(offset: offset)
+                guard !Task.isCancelled, expectedAccount == self.account else { return }
+                loaded += page.items
+                savedAlbums = loaded
+                offset += page.items.count
+                if page.next == nil || page.items.isEmpty { break }
+            } while true
+        } catch {
+            return
+        }
+    }
+
+    /// Playlists and saved albums in one list: those played lately first,
+    /// then the rest woven together (`LibraryOrder.mix`).
+    var sidebarItems: [SidebarItem] {
+        var byURI: [String: SidebarItem] = [:]
+        for playlist in playlists { byURI[playlist.uri] = .playlist(playlist) }
+        for saved in savedAlbums where byURI[saved.album.uri] == nil {
+            byURI[saved.album.uri] = .album(saved.album)
+        }
+        return LibraryOrder.mix(
+            playlists: playlists.map(\.uri),
+            albums: savedAlbums.map(\.album.uri),
+            recent: recents.entries.map(\.uri)
+        ).compactMap { byURI[$0] }
+    }
+
+    /// Notes a context that started playing, so it moves up the sidebar.
+    /// Saving a playlist or album counts too, as in Spotify's Recents.
+    func notePlayed(context uri: String?) {
+        guard let uri, username != nil else { return }
+        recents.note(uri)
+    }
+
+    // MARK: Saved albums
+
+    /// Albums with a removal on its way from the sidebar.
+    private(set) var albumsBusy: Set<String> = []
+
+    func isSaved(albumID id: String) -> Bool {
+        savedAlbums.contains { $0.album.id == id }
+    }
+
+    /// Mirrors a save or removal made on the album's page: called at once
+    /// with the new state, and again with the old one if Spotify refuses.
+    func albumSaveChanged(_ album: Album, saved: Bool) {
+        if saved {
+            guard !isSaved(albumID: album.id) else { return }
+            savedAlbums.insert(SavedAlbum(added_at: PlayHistoryMerger.formatTimestamp(.now), album: album), at: 0)
+            // Spotify's Recents also lists what was just added first.
+            recents.note(album.uri)
+        } else {
+            savedAlbums.removeAll { $0.album.id == album.id }
+        }
+    }
+
+    /// Removes an album from the library from its sidebar row.
+    func removeAlbum(_ album: Album) {
+        guard !albumsBusy.contains(album.id),
+              let index = savedAlbums.firstIndex(where: { $0.album.id == album.id }) else { return }
+        let removed = savedAlbums.remove(at: index)
+        albumsBusy.insert(album.id)
+        albumDetail(album.id)?.libraryChanged(saved: false)
+        let account = account
+        Task {
+            do {
+                try await api.remove([album.uri])
+                guard account == self.account else { return }
+                reloadLibraryPage(.albums)
+            } catch {
+                guard account == self.account else { return }
+                if !isSaved(albumID: album.id) {
+                    savedAlbums.insert(removed, at: min(index, savedAlbums.count))
+                }
+                albumDetail(album.id)?.libraryChanged(saved: true)
+                notices.report("Could not remove “\(album.name)”: \(error.localizedDescription)")
+            }
+            if account == self.account { albumsBusy.remove(album.id) }
+        }
+    }
+
+    private func albumDetail(_ id: String) -> AlbumDetail? {
+        if case .album(let detail)? = pages[.album(id: id)] { detail } else { nil }
     }
 
     /// Playlists the listener may add tracks to: their own and collaborative ones.
@@ -158,6 +291,7 @@ final class Library {
             let playlist = try await api.createPlaylist(name: name)
             guard account == self.account else { return nil }
             playlists.insert(playlist, at: 0)
+            recents.note(playlist.uri)
             return playlist
         } catch {
             notices.report("Could not create “\(name)”: \(error.localizedDescription)")
@@ -245,6 +379,7 @@ final class Library {
             }
         } else {
             playlists.insert(playlist, at: 0)
+            recents.note(playlist.uri)
             busy.insert(playlist.id)
             Task {
                 do {
@@ -474,6 +609,9 @@ final class Library {
         if edit == nil && creating == nil && busy.isEmpty {
             startLoadingPlaylists()
         }
+        if albumsBusy.isEmpty {
+            startLoadingAlbums()
+        }
     }
 
     /// Reloads a cached Saved Albums or Followed Artists page in place so the
@@ -494,7 +632,7 @@ final class Library {
         let content: PageContent
         switch route {
         case .whatsNew:
-            content = .whatsNew(WhatsNewModel(api: api, session: session, history: history) { [weak self] playlists in
+            content = .whatsNew(WhatsNewModel(api: api, session: session, history: history, recents: recents) { [weak self] playlists in
                 guard isCurrentAccount() else { return }
                 self?.remember(playlists)
             })
@@ -510,7 +648,13 @@ final class Library {
                     self?.applySessionMetadata(id: id, page: page)
                 })
         case .album(let id):
-            content = .album(AlbumDetail(id: id, api: api, notices: notices, isCurrentAccount: isCurrentAccount) { [weak self] in
+            content = .album(AlbumDetail(
+                id: id, api: api, notices: notices, isCurrentAccount: isCurrentAccount,
+                onSavedChange: { [weak self] album, saved in
+                    guard isCurrentAccount() else { return }
+                    self?.albumSaveChanged(album, saved: saved)
+                }
+            ) { [weak self] in
                 self?.reloadLibraryPage(.albums)
             })
         case .artist(let id):
@@ -532,8 +676,9 @@ final class Library {
 
 #if DEBUG
 extension Library {
-    func showDemo(playlists: [Playlist], pages: [Route: PageContent]) {
+    func showDemo(playlists: [Playlist], savedAlbums: [SavedAlbum], pages: [Route: PageContent]) {
         self.playlists = playlists
+        self.savedAlbums = savedAlbums
         self.pages = pages
     }
 }

@@ -18,6 +18,7 @@ final class AppModel {
     let library: Library
     let stars: Stars
     let history: PlayHistoryStore
+    let recents: RecentContextsStore
     let navigator = Navigator()
     let notices = Notices()
     /// The credits sheet on the main window, while open.
@@ -73,7 +74,9 @@ final class AppModel {
         lyrics = LyricsModel(session: session, transport: proxy.transport, bundleID: bundleID)
         stars = Stars(api: account.api)
         history = PlayHistoryStore(bundleID: bundleID)
-        library = Library(api: account.api, stars: stars, session: session, history: history, notices: notices)
+        recents = RecentContextsStore(bundleID: bundleID)
+        library = Library(
+            api: account.api, stars: stars, session: session, history: history, recents: recents, notices: notices)
         nowPlaying = secondaryInstance ? nil : NowPlayingBridge(player: player)
         navigator.willShow = { [library] route in library.prepare(route) }
         proxy.onPlaybackProxyChanged = { [session] url in session.updateProxy(url) }
@@ -112,10 +115,16 @@ final class AppModel {
                 album: AlbumRef(name: track.album, uri: track.albumURI)
             ))
             library.didRecordPlay()
+            // A context started on another device and moved here.
+            library.notePlayed(context: player.contextURI)
+        }
+        player.onContextStarted = { [weak self] uri in
+            self?.library.notePlayed(context: uri)
         }
         account.onSignedIn = { [weak self] profile in
             guard let self else { return }
             history.load(for: profile.id)
+            recents.load(for: profile.id)
             session.start(for: profile.id)
             showPlaybackOnboarding = profile.isPremium && !session.hasStoredCredentials
             library.signedIn(as: profile.id, showing: navigator.current)
@@ -209,6 +218,7 @@ final class AppModel {
         player.signOut()
         session.signOut()
         history.unload()
+        recents.unload()
         library.signedOut()
         stars.reset()
         navigator.reset()
