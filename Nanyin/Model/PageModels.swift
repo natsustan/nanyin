@@ -23,17 +23,22 @@ final class AlbumDetail {
     @ObservationIgnored private let notices: Notices
     @ObservationIgnored private let isCurrentAccount: () -> Bool
     @ObservationIgnored private let onLibraryChanged: () -> Void
+    /// Told the saved state at once when it is toggled, and again if
+    /// Spotify refuses, so the sidebar follows the page.
+    @ObservationIgnored private let onSavedChange: (Album, Bool) -> Void
 
     init(
         id: String,
         api: SpotifyWebAPI,
         notices: Notices,
         isCurrentAccount: @escaping () -> Bool = { true },
+        onSavedChange: @escaping (Album, Bool) -> Void = { _, _ in },
         onLibraryChanged: @escaping () -> Void = {}
     ) {
         self.api = api
         self.notices = notices
         self.isCurrentAccount = isCurrentAccount
+        self.onSavedChange = onSavedChange
         self.onLibraryChanged = onLibraryChanged
         Task {
             do {
@@ -77,6 +82,7 @@ final class AlbumDetail {
         guard let album, case .known(let current) = libraryStatus, !isSaving else { return }
         let target = !current
         libraryStatus = .known(target)
+        onSavedChange(album, target)
         isSaving = true
         Task {
             defer { isSaving = false }
@@ -91,9 +97,16 @@ final class AlbumDetail {
             } catch {
                 guard isCurrentAccount() else { return }
                 libraryStatus = .known(current)
+                onSavedChange(album, current)
                 notices.report("Could not \(target ? "save" : "remove") “\(album.name)”: \(error.localizedDescription)")
             }
         }
+    }
+
+    /// The album was saved or removed elsewhere (the sidebar).
+    func libraryChanged(saved: Bool) {
+        guard !isSaving, case .known = libraryStatus else { return }
+        libraryStatus = .known(saved)
     }
 }
 
@@ -367,6 +380,8 @@ final class WhatsNewModel {
     @ObservationIgnored private let api: SpotifyWebAPI?
     @ObservationIgnored private let session: PlaybackSession?
     @ObservationIgnored private let history: PlayHistoryStore?
+    /// Told what `/me/player/recently-played` answered.
+    @ObservationIgnored private let onRemoteHistory: ([PlayHistory]) -> Void
     @ObservationIgnored private let onPlaylists: ([Playlist]) -> Void
     @ObservationIgnored private var remoteRecent: [PlayHistory] = []
     @ObservationIgnored private var shelfTasks: [Task<Void, Never>] = []
@@ -375,11 +390,13 @@ final class WhatsNewModel {
         api: SpotifyWebAPI,
         session: PlaybackSession,
         history: PlayHistoryStore,
+        onRemoteHistory: @escaping ([PlayHistory]) -> Void,
         onPlaylists: @escaping ([Playlist]) -> Void
     ) {
         self.api = api
         self.session = session
         self.history = history
+        self.onRemoteHistory = onRemoteHistory
         self.onPlaylists = onPlaylists
         loadShelves(force: false)
     }
@@ -396,6 +413,7 @@ final class WhatsNewModel {
         self.api = nil
         self.session = nil
         self.history = nil
+        self.onRemoteHistory = { _ in }
         self.onPlaylists = { _ in }
         self.newReleases = newReleases
         self.madeForYou = madeForYou
@@ -458,6 +476,7 @@ final class WhatsNewModel {
     private func makeRecentlyPlayed(api: SpotifyWebAPI, history: PlayHistoryStore) -> TrackList {
         .recentlyPlayed(api: api, history: history) { [weak self] remote in
             self?.remoteRecent = remote
+            self?.onRemoteHistory(remote)
         }
     }
 

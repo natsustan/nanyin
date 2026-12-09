@@ -51,8 +51,14 @@ enum DemoContent {
             recentlyPlayed: list,
             topTracks: list
         )
+        let savedAlbums: [SavedAlbum] = [
+            decode(#"{"added_at":"2026-11-30T10:00:00Z","album":{"id":"sa1","name":"Northern Static","uri":"spotify:album:sa1","album_type":"album","total_tracks":11,"artists":[{"name":"Oslo Dawn"}]}}"#),
+            decode(#"{"added_at":"2026-11-12T10:00:00Z","album":{"id":"sa2","name":"Paper Lanterns","uri":"spotify:album:sa2","album_type":"single","total_tracks":5,"artists":[{"name":"The Northern Lights"}]}}"#),
+            decode(#"{"added_at":"2026-10-02T10:00:00Z","album":{"id":"sa3","name":"Midnight Ferry","uri":"spotify:album:sa3","album_type":"single","total_tracks":2,"artists":[{"name":"Vesterbro"}]}}"#),
+        ]
         app.library.showDemo(
             playlists: playlists,
+            savedAlbums: savedAlbums,
             pages: [.whatsNew: .whatsNew(whatsNew), .likedSongs: .tracks(list)])
         app.player.showDemo(
             CoreTrack(

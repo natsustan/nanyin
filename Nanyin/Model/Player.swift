@@ -66,6 +66,8 @@ final class Player {
     /// Called once per play when the listener has heard enough of the track
     /// for it to count in local play history.
     @ObservationIgnored var onTrackCounted: (CoreTrack) -> Void = { _ in }
+    /// Called when the listener starts a playlist, album or other context here.
+    @ObservationIgnored var onContextStarted: (String) -> Void = { _ in }
 
     private let session: PlaybackSession
     /// What was playing when the session dropped, when the core could not
@@ -226,6 +228,7 @@ final class Player {
         resumePoint = nil
         requestedURI = uri
         self.contextURI = contextURI
+        if let contextURI { onContextStarted(contextURI) }
         isLoading = true
         playingElsewhere = false
         return true

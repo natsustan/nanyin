@@ -69,46 +69,63 @@ struct Sidebar: View {
                             SidebarRow(title: creating, icon: "music.note", isSelected: false) {}
                                 .opacity(0.5)
                         }
-                        ForEach(library.playlists) { playlist in
-                            let route = Route.playlist(id: playlist.id)
-                            if library.edit == .rename(id: playlist.id) {
-                                SidebarNameField(initial: playlist.name) { name in
-                                    library.edit = nil
-                                    if let name { library.rename(playlist.id, to: name) }
+                        ForEach(library.sidebarItems) { item in
+                            switch item {
+                            case .playlist(let playlist):
+                                let route = Route.playlist(id: playlist.id)
+                                if library.edit == .rename(id: playlist.id) {
+                                    SidebarNameField(initial: playlist.name) { name in
+                                        library.edit = nil
+                                        if let name { library.rename(playlist.id, to: name) }
+                                    }
+                                } else {
+                                    let rowView = SidebarRow(
+                                        title: playlist.name,
+                                        icon: "music.note",
+                                        isSelected: current == route,
+                                        isDropTargeted: dropTargetPlaylistID == playlist.id,
+                                        isPlayingContext: activeContext == playlist.uri,
+                                        isPlaybackActive: isPlaying,
+                                        onDoubleClick: { app.player.play(contextURI: playlist.uri) }
+                                    ) {
+                                        go(route, false)
+                                    }
+                                    .contextMenu { playlistMenu(playlist) }
+
+                                    if library.canEditTracks(playlist) {
+                                        rowView.onDrop(
+                                            of: [.utf8PlainText, .plainText, .url],
+                                            isTargeted: Binding(
+                                                get: { dropTargetPlaylistID == playlist.id },
+                                                set: { targeted in
+                                                    if targeted {
+                                                        dropTargetPlaylistID = playlist.id
+                                                    } else if dropTargetPlaylistID == playlist.id {
+                                                        dropTargetPlaylistID = nil
+                                                    }
+                                                }
+                                            )
+                                        ) { providers in
+                                            handleTrackDrop(providers, onto: playlist)
+                                        }
+                                    } else {
+                                        rowView
+                                    }
                                 }
-                            } else {
-                                let rowView = SidebarRow(
-                                    title: playlist.name,
-                                    icon: "music.note",
+                            case .album(let album):
+                                let route = Route.album(id: album.id)
+                                SidebarRow(
+                                    title: album.name,
+                                    icon: "opticaldisc",
+                                    detail: album.kindLabel,
                                     isSelected: current == route,
-                                    isDropTargeted: dropTargetPlaylistID == playlist.id,
-                                    isPlayingContext: activeContext == playlist.uri,
+                                    isPlayingContext: activeContext == album.uri,
                                     isPlaybackActive: isPlaying,
-                                    onDoubleClick: { app.player.play(contextURI: playlist.uri) }
+                                    onDoubleClick: { app.player.play(contextURI: album.uri) }
                                 ) {
                                     go(route, false)
                                 }
-                                .contextMenu { playlistMenu(playlist) }
-
-                                if library.canEditTracks(playlist) {
-                                    rowView.onDrop(
-                                        of: [.utf8PlainText, .plainText, .url],
-                                        isTargeted: Binding(
-                                            get: { dropTargetPlaylistID == playlist.id },
-                                            set: { targeted in
-                                                if targeted {
-                                                    dropTargetPlaylistID = playlist.id
-                                                } else if dropTargetPlaylistID == playlist.id {
-                                                    dropTargetPlaylistID = nil
-                                                }
-                                            }
-                                        )
-                                    ) { providers in
-                                        handleTrackDrop(providers, onto: playlist)
-                                    }
-                                } else {
-                                    rowView
-                                }
+                                .contextMenu { albumMenu(album) }
                             }
                         }
                         if let error = app.library.playlistsError {
@@ -243,6 +260,20 @@ struct Sidebar: View {
         Button("Copy Spotify Link") {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(Route.webLink(for: playlist.uri), forType: .string)
+        }
+        Divider()
+        newPlaylistButton
+    }
+
+    @ViewBuilder private func albumMenu(_ album: Album) -> some View {
+        Button("Play") { app.player.play(contextURI: album.uri) }
+        Divider()
+        Button("Remove from Library") { library.removeAlbum(album) }
+            .disabled(!library.canRemove(album))
+        Divider()
+        Button("Copy Spotify Link") {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(Route.webLink(for: album.uri), forType: .string)
         }
         Divider()
         newPlaylistButton
@@ -386,6 +417,8 @@ private struct SidebarRow: View {
     let title: String
     let icon: String
     var iconTint: Color? = nil
+    /// Dimmer text after the title, such as "Single".
+    var detail: String? = nil
     let isSelected: Bool
     var isDropTargeted = false
     var isPlayingContext = false
@@ -408,6 +441,13 @@ private struct SidebarRow: View {
                 .font(isSelected ? AquaFont.bold(12) : AquaFont.regular(12))
                 .foregroundStyle(isSelected ? selectedInk : Theme.sidebarText)
                 .lineLimit(1)
+            if let detail {
+                Text(detail)
+                    .font(AquaFont.regular(10.5))
+                    .foregroundStyle(isSelected ? selectedInk.opacity(0.75) : Theme.sidebarText.opacity(0.5))
+                    .lineLimit(1)
+                    .fixedSize()
+            }
             Spacer(minLength: 4)
             if isPlayingContext {
                 Image(systemName: isPlaybackActive ? "speaker.wave.2.fill" : "speaker.wave.1.fill")
