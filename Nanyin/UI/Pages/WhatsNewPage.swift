@@ -243,57 +243,6 @@ struct WhatsNewPage: View {
     }
 }
 
-/// A 2010 Spotify-style brushed-metal tab: when active, drops seamlessly into
-/// the dark charcoal content below; when inactive, sits in the light metal bar.
-private struct MetalTabButton: View {
-    let title: String
-    let isSelected: Bool
-    let isFirst: Bool
-    let hideTrailingDivider: Bool
-    let activeWindow: Bool
-    let action: () -> Void
-
-    @State private var hovering = false
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 0) {
-                if isSelected && !isFirst {
-                    Rectangle().fill(Theme.divider).frame(width: 1)
-                }
-                Text(title)
-                    .font(isSelected ? AquaFont.bold(11.5) : AquaFont.regular(11.5))
-                    .foregroundStyle(
-                        isSelected
-                            ? Color.white
-                            : Theme.metalText.opacity(activeWindow ? 1 : 0.65)
-                    )
-                    .lineLimit(1)
-                    .padding(.horizontal, 14)
-                    .frame(height: Theme.subBarHeight)
-                if isSelected {
-                    Rectangle().fill(Theme.divider).frame(width: 1)
-                } else if !hideTrailingDivider {
-                    MetalSubBarDivider()
-                        .padding(.bottom, 1)
-                }
-            }
-            .background {
-                if isSelected {
-                    Theme.subBarActiveTab
-                        .hairline(.top, Theme.subBarActiveTabHighlight)
-                } else if hovering {
-                    Theme.subBarHover
-                        .padding(.bottom, 1)
-                }
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-    }
-}
-
 /// Compact time-range selector pill inside the brushed-metal tab bar.
 private struct MetalRangePill: View {
     let title: String

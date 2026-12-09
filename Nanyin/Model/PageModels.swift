@@ -304,6 +304,16 @@ final class TrackCredits: Identifiable {
 @MainActor
 @Observable
 final class SearchResultsModel {
+    enum Tab: String, CaseIterable, Hashable {
+        case overview = "Overview"
+        case tracks = "Tracks"
+        case artists = "Artists"
+        case albums = "Albums"
+        case playlists = "Playlists"
+    }
+
+    /// Kept here so Back returns to the tab the listener left.
+    var tab: Tab = .overview
     private(set) var artists: [Artist] = []
     private(set) var albums: [AlbumSummary] = []
     private(set) var playlists: [Playlist] = []
