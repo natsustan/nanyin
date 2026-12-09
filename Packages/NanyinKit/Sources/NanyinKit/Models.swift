@@ -214,6 +214,19 @@ public struct Album: Codable, Sendable, Hashable, Identifiable {
     public let tracks: Paging<AlbumTrack>?
 
     public var releaseYear: String? { release_date.map { String($0.prefix(4)) } }
+
+    /// "Album", "Single", "EP" or "Compilation". The Web API files EPs
+    /// under singles; Spotify's apps call a single of four or more tracks
+    /// an EP.
+    public var kindLabel: String? {
+        switch album_type?.lowercased() {
+        case "album": "Album"
+        case "single": (total_tracks ?? 0) >= 4 ? "EP" : "Single"
+        case "ep": "EP"
+        case "compilation": "Compilation"
+        default: nil
+        }
+    }
 }
 
 /// An album's track listing omits the album itself.
@@ -229,6 +242,11 @@ public struct AlbumTrack: Codable, Sendable, Hashable {
 public struct SavedAlbum: Codable, Sendable, Hashable {
     public let added_at: String?
     public let album: Album
+
+    public init(added_at: String?, album: Album) {
+        self.added_at = added_at
+        self.album = album
+    }
 }
 
 public struct Followers: Codable, Sendable, Hashable {
@@ -285,10 +303,22 @@ public struct CursorPaging<Item: Codable & Sendable & Hashable>: Codable, Sendab
 public struct PlayHistory: Codable, Sendable, Hashable {
     public let track: Track
     public let played_at: String
+    /// What the track was played from, when Spotify reports it.
+    public let context: PlayContext?
 
-    public init(track: Track, played_at: String) {
+    public init(track: Track, played_at: String, context: PlayContext? = nil) {
         self.track = track
         self.played_at = played_at
+        self.context = context
+    }
+}
+
+/// The playlist, album, artist or collection a play came from.
+public struct PlayContext: Codable, Sendable, Hashable {
+    public let uri: String
+
+    public init(uri: String) {
+        self.uri = uri
     }
 }
 
