@@ -269,7 +269,7 @@ struct Sidebar: View {
         Button("Play") { app.player.play(contextURI: album.uri) }
         Divider()
         Button("Remove from Library") { library.removeAlbum(album) }
-            .disabled(library.albumsBusy.contains(album.id))
+            .disabled(!library.canRemove(album))
         Divider()
         Button("Copy Spotify Link") {
             NSPasteboard.general.clearContents()

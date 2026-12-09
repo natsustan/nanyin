@@ -380,7 +380,8 @@ final class WhatsNewModel {
     @ObservationIgnored private let api: SpotifyWebAPI?
     @ObservationIgnored private let session: PlaybackSession?
     @ObservationIgnored private let history: PlayHistoryStore?
-    @ObservationIgnored private let recents: RecentContextsStore?
+    /// Told what `/me/player/recently-played` answered.
+    @ObservationIgnored private let onRemoteHistory: ([PlayHistory]) -> Void
     @ObservationIgnored private let onPlaylists: ([Playlist]) -> Void
     @ObservationIgnored private var remoteRecent: [PlayHistory] = []
     @ObservationIgnored private var shelfTasks: [Task<Void, Never>] = []
@@ -389,13 +390,13 @@ final class WhatsNewModel {
         api: SpotifyWebAPI,
         session: PlaybackSession,
         history: PlayHistoryStore,
-        recents: RecentContextsStore,
+        onRemoteHistory: @escaping ([PlayHistory]) -> Void,
         onPlaylists: @escaping ([Playlist]) -> Void
     ) {
         self.api = api
         self.session = session
         self.history = history
-        self.recents = recents
+        self.onRemoteHistory = onRemoteHistory
         self.onPlaylists = onPlaylists
         loadShelves(force: false)
     }
@@ -412,7 +413,7 @@ final class WhatsNewModel {
         self.api = nil
         self.session = nil
         self.history = nil
-        self.recents = nil
+        self.onRemoteHistory = { _ in }
         self.onPlaylists = { _ in }
         self.newReleases = newReleases
         self.madeForYou = madeForYou
@@ -475,7 +476,7 @@ final class WhatsNewModel {
     private func makeRecentlyPlayed(api: SpotifyWebAPI, history: PlayHistoryStore) -> TrackList {
         .recentlyPlayed(api: api, history: history) { [weak self] remote in
             self?.remoteRecent = remote
-            self?.recents?.merge(remote)
+            self?.onRemoteHistory(remote)
         }
     }
 

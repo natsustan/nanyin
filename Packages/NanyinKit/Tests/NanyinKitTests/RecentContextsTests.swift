@@ -83,5 +83,6 @@ struct RecentContextsTests {
         let order = LibraryOrder.mix(playlists: ["p1"], albums: ["a1", "a2", "a3"], recent: [])
         #expect(order == ["a1", "p1", "a2", "a3"])
         #expect(LibraryOrder.mix(playlists: [], albums: [], recent: ["p"]).isEmpty)
+        #expect(LibraryOrder.mix(playlists: ["p1", "p1"], albums: ["a1", "a1", "p1"], recent: ["a1"]) == ["a1", "p1"])
     }
 }

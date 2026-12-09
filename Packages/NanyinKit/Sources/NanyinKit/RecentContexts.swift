@@ -110,8 +110,12 @@ public enum LibraryOrder {
     /// Recently played items first, newest first. The rest keep their own
     /// order (playlists Spotify's, albums newest saved first) and are woven
     /// together evenly: the Web API dates neither a playlist's saving nor
-    /// its position, so neither list may jump ahead of the other.
+    /// its position, so neither list may jump ahead of the other. Each URI
+    /// appears once, at its first place.
     public static func mix(playlists: [String], albums: [String], recent: [String]) -> [String] {
+        var listed = Set<String>()
+        let playlists = playlists.filter { listed.insert($0).inserted }
+        let albums = albums.filter { listed.insert($0).inserted }
         var rank: [String: Int] = [:]
         for (index, uri) in recent.enumerated() where rank[uri] == nil {
             rank[uri] = index

@@ -36,6 +36,9 @@ final class Library {
     private(set) var playlists: [Playlist] = []
     /// Newest saved first, as Spotify lists them.
     private(set) var savedAlbums: [SavedAlbum] = []
+    /// Every page has arrived (or loading gave up). Until then each page
+    /// replaces the list, so the sidebar cannot remove from it.
+    private(set) var albumsLoaded = false
     /// Contexts played lately, which lead the sidebar.
     let recents: RecentContextsStore
     private(set) var playlistsError: String?
@@ -96,6 +99,8 @@ final class Library {
         username = nil
         playlists = []
         savedAlbums = []
+        albumsLoaded = false
+        albumsBusy = []
         playlistsLoaded = false
         edit = nil
         pages = [:]
@@ -145,6 +150,7 @@ final class Library {
     /// A failure keeps what arrived; the Albums page reports errors.
     private func loadSavedAlbums() async {
         let expectedAccount = self.account
+        albumsLoaded = false
         var loaded: [SavedAlbum] = []
         var offset = 0
         do {
@@ -157,8 +163,9 @@ final class Library {
                 if page.next == nil || page.items.isEmpty { break }
             } while true
         } catch {
-            return
+            guard !Task.isCancelled, expectedAccount == self.account else { return }
         }
+        albumsLoaded = true
     }
 
     /// Playlists and saved albums in one list: those played lately first,
@@ -186,7 +193,7 @@ final class Library {
     // MARK: Saved albums
 
     /// Albums with a removal on its way from the sidebar.
-    private(set) var albumsBusy: Set<String> = []
+    private var albumsBusy: Set<String> = []
 
     func isSaved(albumID id: String) -> Bool {
         savedAlbums.contains { $0.album.id == id }
@@ -205,9 +212,14 @@ final class Library {
         }
     }
 
+    /// Whether the sidebar may remove `album` now.
+    func canRemove(_ album: Album) -> Bool {
+        albumsLoaded && !albumsBusy.contains(album.id)
+    }
+
     /// Removes an album from the library from its sidebar row.
     func removeAlbum(_ album: Album) {
-        guard !albumsBusy.contains(album.id),
+        guard canRemove(album),
               let index = savedAlbums.firstIndex(where: { $0.album.id == album.id }) else { return }
         let removed = savedAlbums.remove(at: index)
         albumsBusy.insert(album.id)
@@ -632,7 +644,13 @@ final class Library {
         let content: PageContent
         switch route {
         case .whatsNew:
-            content = .whatsNew(WhatsNewModel(api: api, session: session, history: history, recents: recents) { [weak self] playlists in
+            content = .whatsNew(WhatsNewModel(
+                api: api, session: session, history: history,
+                onRemoteHistory: { [weak self] plays in
+                    guard isCurrentAccount() else { return }
+                    self?.recents.merge(plays)
+                }
+            ) { [weak self] playlists in
                 guard isCurrentAccount() else { return }
                 self?.remember(playlists)
             })
@@ -655,7 +673,10 @@ final class Library {
                     self?.albumSaveChanged(album, saved: saved)
                 }
             ) { [weak self] in
-                self?.reloadLibraryPage(.albums)
+                guard let self else { return }
+                reloadLibraryPage(.albums)
+                // Pages still loading predate the change and would undo it.
+                if !albumsLoaded { startLoadingAlbums() }
             })
         case .artist(let id):
             content = .artist(ArtistDetail(id: id, api: api, session: session, notices: notices, isCurrentAccount: isCurrentAccount) { [weak self] in
@@ -679,6 +700,7 @@ extension Library {
     func showDemo(playlists: [Playlist], savedAlbums: [SavedAlbum], pages: [Route: PageContent]) {
         self.playlists = playlists
         self.savedAlbums = savedAlbums
+        albumsLoaded = true
         self.pages = pages
     }
 }
