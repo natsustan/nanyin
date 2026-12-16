@@ -33,8 +33,9 @@ struct MainWindow: View {
                 PlaybackNotice()
                 PlayerBar()
             } else {
-                // Keep onboarding backgrounds inside its frame when MainToolbar is compact (26 pt <= titlebar safe area).
-                OnboardingView()
+                // Same panes as the library (sidebar width included), so
+                // signing in swaps contents without moving the window's parts.
+                OnboardingView(sidebarWidth: sidebarWidth)
                     .clipped()
             }
         }
@@ -64,8 +65,8 @@ private final class ShellMetrics {
 /// Strictly parent-driven three-pane shell (sidebar, 1-pt divider, main page,
 /// optional lyrics pane). Never lets wide page content push sibling panes off
 /// screen, and dynamically clamps side panes in narrow windows while keeping
-/// the listener's saved sidebar width intact.
-private struct ThreePaneLayout: Layout {
+/// the listener's saved sidebar width intact. The onboarding uses it too.
+struct ThreePaneLayout: Layout {
     static let minSidebar: CGFloat = 150
     static let maxSidebar: CGFloat = 360
     static let dividerWidth: CGFloat = 1

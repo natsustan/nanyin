@@ -2,13 +2,18 @@ import AppKit
 import NanyinKit
 import SwiftUI
 
-/// Classic 2010 macOS split-pane setup assistant matching Nanyin's main shell:
-/// - Left charcoal rail (`Theme.sidebar`) with branding and two-step progress.
+/// Classic 2010 macOS split-pane setup assistant laid out exactly like
+/// Nanyin's main shell, so signing in changes contents, not geometry:
+/// - Left charcoal rail (`Theme.sidebar`) as wide as the sidebar, with
+///   branding and two-step progress.
 /// - Right workspace (`Theme.content`) with brushed-metal sub-bar, inset Aqua
 ///   form well, and a collapsible zebra-striped Spotify setup checklist.
-/// - Bottom graphite bar (`Theme.graphite`) with a Network Proxy popover and
-///   contextual secondary actions.
+/// - Bottom graphite bar (`Theme.graphite`) as tall as the player bar, with a
+///   Network Proxy popover and contextual secondary actions.
 struct OnboardingView: View {
+    /// The library sidebar's width, which the rail takes.
+    let sidebarWidth: CGFloat
+
     @Environment(AppModel.self) private var app
     @Environment(\.openURL) private var openURL
     @Environment(\.appearsActive) private var appearsActive
@@ -21,7 +26,6 @@ struct OnboardingView: View {
 
     private static let dashboardURL = URL(string: "https://developer.spotify.com/dashboard")!
     private static let redirectURI = OAuthGrant.webAPI(clientID: "").redirectURI
-    private static let railWidth: CGFloat = 224
 
     private enum Stage {
         case restoring
@@ -41,12 +45,13 @@ struct OnboardingView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 0) {
+            ThreePaneLayout(preferredSidebar: sidebarWidth) {
                 sidebarRail
+                    .clipped()
                 Rectangle()
                     .fill(Theme.divider)
-                    .frame(width: 1)
                 mainPane
+                    .clipped()
             }
             bottomBar
         }
@@ -133,7 +138,7 @@ struct OnboardingView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .frame(width: Self.railWidth)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.sidebar, ignoresSafeAreaEdges: [])
     }
 
@@ -271,6 +276,7 @@ struct OnboardingView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.content, ignoresSafeAreaEdges: [])
     }
 
@@ -285,9 +291,11 @@ struct OnboardingView: View {
                     .font(AquaFont.bold(13))
                     .foregroundStyle(Theme.text)
             }
-            Text("Checking your saved session in Keychain.")
+            Text("Signing in with your saved session.")
                 .font(AquaFont.regular(11.5))
                 .foregroundStyle(Theme.secondaryText)
+            Button("Cancel", action: app.account.cancelSignIn)
+                .buttonStyle(TexturedButtonStyle())
         }
         .padding(24)
     }
@@ -673,7 +681,7 @@ struct OnboardingView: View {
             }
         }
         .padding(.horizontal, 12)
-        .frame(height: 38)
+        .frame(height: PlayerBar.height)
         .background(Theme.graphite)
         .hairline(.top, Theme.graphiteHighlight)
         .padding(.top, 1)

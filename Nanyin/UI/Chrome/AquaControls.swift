@@ -61,6 +61,7 @@ struct AquaSearchField: View {
     /// Changing it puts the cursor in the field.
     var focusRequest = 0
     @FocusState private var focused: Bool
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         let shape = Capsule()
@@ -103,6 +104,7 @@ struct AquaSearchField: View {
                 shape.stroke(Theme.hex(0x7EAAE8, 0.7), lineWidth: 5).blur(radius: 1.5)
             }
         }
+        .opacity(isEnabled ? 1 : 0.55)
         .environment(\.colorScheme, .light)
     }
 }
