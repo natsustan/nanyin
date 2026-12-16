@@ -38,8 +38,9 @@ final class Account {
     }
 
     enum State: Equatable {
-        /// Checking the Keychain for a saved sign-in at launch, so returning
-        /// listeners never see the onboarding form flash by.
+        /// Signing in with a saved grant: the Keychain check and the profile
+        /// request after it, so returning listeners never see the sign-in
+        /// form flash by.
         case restoring
         case signedOut
         case checkingClient
@@ -92,19 +93,22 @@ final class Account {
         api = SpotifyWebAPI(auth: auth, transport: transport, acceptLanguage: acceptLanguage)
     }
 
-    /// Restores a saved grant: one profile request, no browser.
-    func restore() async {
-        guard await auth.isSignedIn else {
-            state = .signedOut
-            return
-        }
-        await loadProfile(fromRestore: true)
-    }
-
-    /// Explicit retry of a saved sign-in after a transient failure.
+    /// Restores a saved grant: one profile request, no browser. At launch,
+    /// and as the explicit retry after a transient failure. Runs as the
+    /// sign-in task, so `cancelSignIn` stops it.
     func retrySavedSignIn() {
         signInTask?.cancel()
         signInTask = Task { await restore() }
+    }
+
+    private func restore() async {
+        guard await auth.isSignedIn else {
+            guard !Task.isCancelled else { return }
+            state = .signedOut
+            return
+        }
+        guard !Task.isCancelled else { return }
+        await loadProfile(fromRestore: true)
     }
 
     /// Explicit user action only: opens the browser.
@@ -154,7 +158,7 @@ final class Account {
     }
 
     private func loadProfile(fromRestore: Bool) async {
-        state = .loadingProfile
+        state = fromRestore ? .restoring : .loadingProfile
         do {
             let profile = try await api.me()
             guard !Task.isCancelled else { return }

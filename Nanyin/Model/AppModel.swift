@@ -132,7 +132,7 @@ final class AppModel {
         session.onReady = { [weak self] in
             self?.showPlaybackOnboarding = false
         }
-        Task { await account.restore() }
+        account.retrySavedSignIn()
         // Spotify refused the saved grant during some request: sign out
         // everywhere, as if the user had.
         Task { [weak self, revocations = account.auth.revocations] in
