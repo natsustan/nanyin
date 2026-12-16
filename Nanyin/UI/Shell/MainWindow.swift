@@ -235,6 +235,12 @@ private struct RouteView: View {
 /// A strip above the player bar while playback on this Mac is not ready.
 private struct PlaybackNotice: View {
     @Environment(AppModel.self) private var app
+    /// A connection that starts with no strip showing (at launch, after
+    /// waking, a settings change or a dropped session) stays quiet for its
+    /// first seconds, so a quick one never moves the page. Armed at first and
+    /// while ready, so it is already set in the frame where connecting starts.
+    @State private var quietConnecting = true
+    private static let quietPeriod: Duration = .seconds(3)
 
     var body: some View {
         let session = app.session
@@ -253,7 +259,9 @@ private struct PlaybackNotice: View {
             }
             actions.append(("Cancel", session.cancelAuthorize))
         case .connecting:
-            message = "Connecting to Spotify…"
+            if !quietConnecting {
+                message = "Connecting to Spotify…"
+            }
         case .waiting(let until, let reason):
             message = "\(reason). Trying again \(until.formatted(.relative(presentation: .named)))."
             actions = [("Try Now", session.retry)]
@@ -269,7 +277,9 @@ private struct PlaybackNotice: View {
             message = report
             actions = [("Dismiss", app.notices.dismiss)]
         }
-        return Group {
+        let quietCountdown = session.state == .connecting && quietConnecting
+        // A VStack, not a Group: an empty Group runs neither onChange nor task.
+        return VStack(spacing: 0) {
             if let message {
                 HStack(spacing: 8) {
                     Text(message)
@@ -288,6 +298,20 @@ private struct PlaybackNotice: View {
                 .hairline(.top, Theme.hex(0x8A7A2A))
                 .environment(\.colorScheme, .light)
             }
+        }
+        .onChange(of: session.state, initial: true) { _, state in
+            switch state {
+            case .ready: quietConnecting = true
+            case .connecting: break
+            // A strip is showing (approval, retry): it turns into
+            // "Connecting…" at once rather than vanishing for a while.
+            default: quietConnecting = false
+            }
+        }
+        .task(id: quietCountdown) {
+            guard quietCountdown else { return }
+            try? await Task.sleep(for: Self.quietPeriod)
+            if !Task.isCancelled { quietConnecting = false }
         }
     }
 }
