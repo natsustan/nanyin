@@ -143,7 +143,10 @@ final class AppModel {
             openPendingLink()
         }
         account.onSessionLost = { [weak self] in
-            self?.clearSessionModels()
+            // Preserve the reusable librespot playback credential on Web API
+            // verification failures; only an explicit sign-out or playback
+            // AuthRejected may discard it (AGENTS.md rule 3).
+            self?.clearSessionModels(discardPlaybackCredentials: false)
         }
         session.onReady = { [weak self] in
             self?.showPlaybackOnboarding = false
@@ -157,7 +160,7 @@ final class AppModel {
             for await _ in revocations {
                 guard let self else { return }
                 if case .failed = self.account.state {
-                    self.clearSessionModels()
+                    self.clearSessionModels(discardPlaybackCredentials: false)
                 } else {
                     await self.signOut()
                 }
@@ -269,7 +272,7 @@ final class AppModel {
         }
     }
 
-    private func clearSessionModels() {
+    private func clearSessionModels(discardPlaybackCredentials: Bool) {
         linkLookupTask?.cancel()
         linkLookupTask = nil
         pendingLink = nil
@@ -282,7 +285,11 @@ final class AppModel {
         connect.reset()
         lyrics.reset()
         player.signOut()
-        session.signOut()
+        if discardPlaybackCredentials {
+            session.signOut()
+        } else {
+            session.disconnectPreservingCredentials()
+        }
         history.unload()
         recents.unload()
         library.signedOut()
@@ -291,7 +298,7 @@ final class AppModel {
     }
 
     func signOut() async {
-        clearSessionModels()
+        clearSessionModels(discardPlaybackCredentials: true)
         await account.signOut()
     }
 }

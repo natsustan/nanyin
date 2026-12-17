@@ -804,7 +804,13 @@ final class Library {
                     self?.applySessionMetadata(id: id, page: page)
                 })
         case .album(let id):
-            let knownSaved: Bool? = albumsLoaded ? isSaved(albumID: id) : nil
+            let knownSaved: Bool? = if albumsLoaded && albumsError == nil {
+                isSaved(albumID: id)
+            } else if isSaved(albumID: id) {
+                true
+            } else {
+                nil
+            }
             content = .album(AlbumDetail(
                 id: id, api: api, notices: notices,
                 initialSaved: knownSaved,

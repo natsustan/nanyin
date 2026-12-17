@@ -68,7 +68,7 @@ fn chosen() -> (u64, Option<String>) {
 struct Open {
     change: u64,
     sink: rodio::Sink,
-    _stream: rodio::OutputStream,
+    stream: rodio::OutputStream,
 }
 
 impl Open {
@@ -114,7 +114,7 @@ impl OutputSink {
             self.open = Some(Open {
                 change,
                 sink,
-                _stream: stream,
+                stream,
             });
         }
         Ok(self.open.as_ref().expect("opened above"))
@@ -128,13 +128,18 @@ impl Sink for OutputSink {
         Ok(())
     }
 
-    /// Pauses immediately without blocking on the audio device (which can
-    /// hang forever if a Bluetooth/USB output disappears). Never fails:
-    /// librespot's player exits the process when stopping does.
+    /// Stops and discards buffered audio immediately without blocking on the
+    /// audio device (which would hang if a Bluetooth/USB output disappeared).
+    /// Replacing the `rodio::Sink` on the existing mixer marks the old sink
+    /// stopped in `Drop` (lock-free, non-blocking) so a subsequent `start()`
+    /// never plays a stale tail and does not reopen Core Audio.
+    /// Never fails: librespot's player exits the process when stopping does.
     fn stop(&mut self) -> SinkResult<()> {
         self.running = false;
-        if let Some(open) = &self.open {
-            open.sink.pause();
+        if let Some(open) = &mut self.open {
+            let fresh = rodio::Sink::connect_new(open.stream.mixer());
+            fresh.pause();
+            open.sink = fresh;
         }
         Ok(())
     }

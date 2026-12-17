@@ -209,18 +209,26 @@ final class PlaybackSession {
         if !connectStored() { state = .notSetUp }
     }
 
-    func signOut() {
+    /// Tears down the active playback session and resets state to `.notSetUp`
+    /// while keeping the stored reusable librespot credential intact (used when
+    /// Web API profile verification fails without a playback auth refusal).
+    func disconnectPreservingCredentials() {
         authorizeTask?.cancel()
         authorizeTask = nil
         authorizeURL = nil
         retryTask?.cancel()
         settingsReconnectTask?.cancel()
         carrying = false
+        policy.reset()
         engine?.disconnect()
         connectedAcceptLanguage = nil
-        saveCredentials(nil)
         expectedUsername = nil
         state = .notSetUp
+    }
+
+    func signOut() {
+        disconnectPreservingCredentials()
+        saveCredentials(nil)
     }
 
     /// Sends a command to the session; returns why it could not, if it could not.
