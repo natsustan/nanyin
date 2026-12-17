@@ -45,7 +45,10 @@ pub fn choose(device: Option<String>) {
         "audio output: {}",
         device.as_deref().unwrap_or("system default")
     );
-    *CHOICE.device.lock().unwrap_or_else(|p| p.into_inner()) = device;
+    // The counter moves under the same lock as the device, so `chosen` never
+    // pairs one choice's device with another's count.
+    let mut chosen = CHOICE.device.lock().unwrap_or_else(|p| p.into_inner());
+    *chosen = device;
     CHOICE.changes.fetch_add(1, Ordering::SeqCst);
 }
 
@@ -54,12 +57,8 @@ fn changes() -> u64 {
 }
 
 fn chosen() -> (u64, Option<String>) {
-    let device = CHOICE
-        .device
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .clone();
-    (changes(), device)
+    let device = CHOICE.device.lock().unwrap_or_else(|p| p.into_inner());
+    (changes(), device.clone())
 }
 
 struct Open {
