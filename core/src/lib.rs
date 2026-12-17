@@ -18,8 +18,11 @@ mod reads;
 mod requests;
 
 use std::{
-    ffi::{CStr, CString, c_char, c_void},
-    sync::{Arc, LazyLock, Mutex, MutexGuard},
+    ffi::{CStr, c_char, c_void},
+    sync::{
+        Arc, LazyLock, Mutex, MutexGuard, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use tokio::runtime::Runtime;
@@ -31,23 +34,31 @@ use crate::{
     requests::Request,
 };
 
-pub type EventCallback = extern "C" fn(context: *mut c_void, generation: u64, json: *const c_char);
+pub type EventCallback = extern "C" fn(
+    context: *mut c_void,
+    generation: u64,
+    reply_request: u64,
+    json: *const u8,
+    len: usize,
+);
 
 /// Swift's context pointer. Swift keeps it alive for the whole process and
 /// accepts callbacks on any thread.
 #[derive(Clone, Copy)]
 struct Context(*mut c_void);
 unsafe impl Send for Context {}
+unsafe impl Sync for Context {}
 
 #[derive(Default)]
 struct State {
-    listener: Option<(EventCallback, Context)>,
     generation: u64,
     engine: Option<Engine>,
     /// A dropped session's playback, waiting for the next connect.
     carried: Option<Carried>,
 }
 
+static LISTENER: OnceLock<(EventCallback, Context)> = OnceLock::new();
+static GENERATION: AtomicU64 = AtomicU64::new(0);
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(Mutex::default);
 pub(crate) static RUNTIME: LazyLock<Runtime> =
     LazyLock::new(|| Runtime::new().expect("unable to start the tokio runtime"));
@@ -58,19 +69,26 @@ fn state() -> MutexGuard<'static, State> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Delivers `event`, tagged with its generation. The callback runs without
-/// the lock held, so Swift may call back in.
+/// Delivers `event`, tagged with its generation. Runs lock-free so Swift may
+/// call back in without risking deadlock or mutex contention.
 fn emit(generation: u64, event: &Event) {
-    let Some((callback, context)) = state().listener else {
+    let Some(&(callback, context)) = LISTENER.get() else {
         return;
     };
-    let Some(json) = serde_json::to_string(event)
-        .ok()
-        .and_then(|json| CString::new(json).ok())
-    else {
+    let Ok(bytes) = serde_json::to_vec(event) else {
         return;
     };
-    callback(context.0, generation, json.as_ptr());
+    let reply_request = match event {
+        Event::Reply { request, .. } => *request,
+        _ => 0,
+    };
+    callback(
+        context.0,
+        generation,
+        reply_request,
+        bytes.as_ptr(),
+        bytes.len(),
+    );
 }
 
 /// The UTF-8 text at `ptr`, a C string from Swift, or `None` for null.
@@ -94,7 +112,7 @@ pub extern "C" fn nanyin_init(
     log_path: *const c_char,
 ) {
     logging::init(read_str(log_path).map(std::path::PathBuf::from));
-    state().listener = Some((callback, Context(context)));
+    let _ = LISTENER.set((callback, Context(context)));
 }
 
 /// Starts a new engine from `config_json`, replacing any current one.
@@ -111,12 +129,13 @@ pub extern "C" fn nanyin_connect(config_json: *const c_char) -> u64 {
             old.shutdown();
         }
         state.generation += 1;
+        GENERATION.store(state.generation, Ordering::Release);
         // A clone: until the new session takes it over, the song still
         // answers commands from here, and plays on if connecting fails.
         (state.generation, state.carried.clone())
     };
     let player_emit: Emit = Arc::new(|event| {
-        let generation = state().generation;
+        let generation = GENERATION.load(Ordering::Acquire);
         emit(generation, &event);
     });
     RUNTIME.spawn(engine::run(
@@ -230,6 +249,7 @@ pub extern "C" fn nanyin_set_output(device_name: *const c_char) {
 pub extern "C" fn nanyin_disconnect() {
     let mut state = state();
     state.generation += 1;
+    GENERATION.store(state.generation, Ordering::Release);
     if let Some(engine) = state.engine.take() {
         engine.shutdown();
     }

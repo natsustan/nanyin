@@ -284,13 +284,16 @@ impl Engine {
             ..SessionConfig::default()
         };
         // Credentials stay in memory: Swift persists them in the Keychain.
-        let cache = Cache::new(
-            None,
-            None,
-            config.audio_cache_dir.as_deref(),
-            config.audio_cache_limit,
-        )?
-        .with_memory_credentials();
+        // Cache::new walks the audio cache directory tree synchronously, so
+        // keep it off the Tokio worker pool.
+        let audio_cache_dir = config.audio_cache_dir;
+        let audio_cache_limit = config.audio_cache_limit;
+        let cache = tokio::task::spawn_blocking(move || {
+            Cache::new(None, None, audio_cache_dir.as_deref(), audio_cache_limit)
+                .map(Cache::with_memory_credentials)
+        })
+        .await
+        .map_err(|e| Failure::other(e.to_string()))??;
         let session = Session::new(session_config, Some(cache));
 
         let emit: Emit = Arc::new(emit);
@@ -462,8 +465,8 @@ impl Deck {
             session.clone(),
             mixer.get_soft_volume(),
             // Plays through the device Swift chose (`output::choose`), which
-            // can change while the player lives.
-            || Box::new(OutputSink::new(AudioFormat::default())),
+            // can change while the player lives. Core Audio is natively F32.
+            || Box::new(OutputSink::new(AudioFormat::F32)),
         );
         let (refresh_tx, refresh_rx) = tokio::sync::mpsc::unbounded_channel();
         let deck = Self {

@@ -296,7 +296,7 @@ final class PlaybackSession {
         try await request(.relatedArtists(artistID: artistID))
     }
 
-    private func request<T: Decodable>(_ ask: CoreAsk) async throws -> T {
+    private func request<T: Decodable & Sendable>(_ ask: CoreAsk) async throws -> T {
         try await untilReady()
         guard let engine else { throw ReadError.notConnected }
         return try await engine.request(ask)

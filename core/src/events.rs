@@ -3,9 +3,9 @@
 use librespot_metadata::audio::{AudioItem, UniqueFields};
 use librespot_playback::player::PlayerEvent;
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::value::RawValue;
 
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
     /// The session is up and this device is announced on Spotify Connect.
@@ -75,7 +75,7 @@ pub enum Event {
     Reply {
         request: u64,
         #[serde(skip_serializing_if = "Option::is_none")]
-        ok: Option<Value>,
+        ok: Option<Box<RawValue>>,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },

@@ -2,7 +2,7 @@ import Foundation
 import NanyinKit
 
 /// Events from the Rust core (`core/src/events.rs`).
-enum CoreEvent: Decodable, Equatable {
+enum CoreEvent: Decodable, Equatable, Sendable {
     case connected(username: String, credentials: String?)
     case connectFailed(reason: FailureReason, message: String)
     /// The session dropped. `resuming`: the song plays on and the next
@@ -24,7 +24,7 @@ enum CoreEvent: Decodable, Equatable {
     case `repeat`(context: Bool, track: Bool)
     case queue(contextURI: String, tracks: [CoreTrack], manualCount: Int)
 
-    enum FailureReason: String, Decodable {
+    enum FailureReason: String, Decodable, Sendable {
         case authRejected = "auth_rejected"
         case accountMismatch = "account_mismatch"
         case timeout
