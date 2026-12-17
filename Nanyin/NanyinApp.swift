@@ -72,6 +72,25 @@ struct NanyinApp: App {
                 Button(app.showLyrics ? "Hide Lyrics" : "Show Lyrics") { app.showLyrics.toggle() }
                     .keyboardShortcut("l", modifiers: [.command, .shift])
                     .disabled(!app.showsLibrary)
+                Divider()
+                Picker("Output", selection: Binding(
+                    get: { app.outputs.chosenUID ?? "" },
+                    set: { uid in
+                        // The chosen device while unplugged is listed too; picking it keeps it.
+                        guard uid != app.outputs.chosenUID ?? "" else { return }
+                        app.outputs.choose(app.outputs.devices.first { $0.uid == uid })
+                    }
+                )) {
+                    Text(app.outputs.systemDefaultTitle).tag("")
+                    Divider()
+                    ForEach(app.outputs.devices) { device in
+                        Text(device.name).tag(device.uid)
+                    }
+                    if app.outputs.chosenIsMissing, let uid = app.outputs.chosenUID {
+                        Text("\(app.outputs.chosenName ?? "Device") (Not Connected)").tag(uid)
+                    }
+                }
+                .pickerStyle(.menu)
             }
         }
 

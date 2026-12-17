@@ -33,6 +33,14 @@ final class PlaybackSettings {
         }
     }
 
+    /// Whether a new song posts a notification while Nanyin is in the background.
+    var notifiesTrackChanges: Bool {
+        didSet {
+            guard notifiesTrackChanges != oldValue else { return }
+            UserDefaults.standard.set(notifiesTrackChanges, forKey: Self.notifyKey)
+        }
+    }
+
     var metadataLanguage: MetadataLanguage {
         didSet {
             guard metadataLanguage != oldValue else { return }
@@ -66,6 +74,7 @@ final class PlaybackSettings {
     private static let normalizeKey = "PlaybackNormalizeVolume"
     private static let deviceNameKey = "ConnectDeviceName"
     private static let metadataLanguageKey = "MetadataLanguage"
+    private static let notifyKey = "NotifyTrackChanges"
 
     var effectiveAcceptLanguage: String {
         metadataLanguage.acceptLanguageHeader()
@@ -93,6 +102,7 @@ final class PlaybackSettings {
         let savedQuality = UserDefaults.standard.object(forKey: Self.qualityKey) as? Int
         audioQuality = savedQuality.flatMap(AudioQuality.init(rawValue:)) ?? .high
         normalizeVolume = UserDefaults.standard.bool(forKey: Self.normalizeKey)
+        notifiesTrackChanges = UserDefaults.standard.object(forKey: Self.notifyKey) as? Bool ?? true
         let savedLanguage = UserDefaults.standard.string(forKey: Self.metadataLanguageKey)
         metadataLanguage = savedLanguage.flatMap(MetadataLanguage.init(rawValue:)) ?? .system
         let savedName = UserDefaults.standard.string(forKey: Self.deviceNameKey) ?? ""

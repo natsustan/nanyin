@@ -13,7 +13,6 @@ use librespot_core::{
     config::DeviceType, error::ErrorKind,
 };
 use librespot_playback::{
-    audio_backend,
     config::{AudioFormat, Bitrate, PlayerConfig, VolumeCtrl},
     mixer::{self, Mixer, MixerConfig},
     player::{Player, PlayerEvent},
@@ -22,6 +21,7 @@ use serde::Deserialize;
 
 use crate::{
     events::{Event, FailureReason, Track},
+    output::OutputSink,
     queue::QueueResolver,
     reads::Reads,
 };
@@ -453,8 +453,6 @@ impl Deck {
                 ..MixerConfig::default()
             },
         )?;
-        let backend =
-            audio_backend::find(None).ok_or_else(|| Failure::other("audio backend missing"))?;
         let player = Player::new(
             PlayerConfig {
                 bitrate,
@@ -463,7 +461,9 @@ impl Deck {
             },
             session.clone(),
             mixer.get_soft_volume(),
-            move || backend(None, AudioFormat::default()),
+            // Plays through the device Swift chose (`output::choose`), which
+            // can change while the player lives.
+            || Box::new(OutputSink::new(AudioFormat::default())),
         );
         let (refresh_tx, refresh_rx) = tokio::sync::mpsc::unbounded_channel();
         let deck = Self {

@@ -23,14 +23,22 @@ public enum SpotifyTarget: Equatable, Hashable, Sendable {
     }
 }
 
-/// Parses Spotify URIs and share URLs that a listener pastes into search.
+/// Parses Spotify URIs and share URLs that a listener pastes into search,
+/// or that another app opens.
 public enum SpotifyLink {
     public static func parse(_ raw: String) -> SpotifyTarget? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
         if trimmed.lowercased().hasPrefix("spotify:") {
-            return parseURI(trimmed)
+            // Links that browsers hand over may carry a share query
+            // (`?si=…`) or use the `spotify://kind/id` form.
+            var uri = String(trimmed.prefix { $0 != "?" && $0 != "#" })
+            if uri.lowercased().hasPrefix("spotify://") {
+                uri = "spotify:" + uri.dropFirst("spotify://".count)
+                    .split(separator: "/").joined(separator: ":")
+            }
+            return parseURI(uri)
         }
 
         let candidate = trimmed.contains("://") ? trimmed : "https://\(trimmed)"

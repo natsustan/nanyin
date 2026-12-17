@@ -21,7 +21,8 @@ enum AppInstance {
 
 /// Handles macOS application lifecycle hooks that SwiftUI's `App` protocol does
 /// not cover directly: single-instance enforcement, clean librespot disconnect
-/// on quit, system wake reconnection, and Dock reopen.
+/// on quit, system wake reconnection, Dock reopen and menu, and `spotify:`
+/// links opened by other apps.
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var wakeObserver: NSObjectProtocol?
@@ -32,7 +33,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.yieldActivation(to: existing)
             existing.activate(options: [.activateAllWindows])
             NSApp.terminate(nil)
+            return
         }
+        // Registered before launch finishes, so the link that launched the
+        // app arrives too.
+        NSAppleEventManager.shared().setEventHandler(
+            self,
+            andSelector: #selector(handleGetURL(_:withReply:)),
+            forEventClass: AEEventClass(kInternetEventClass),
+            andEventID: AEEventID(kAEGetURL))
+    }
+
+    /// A `spotify:` link from a browser's "Open in Spotify", `open`, or
+    /// AppleScript's `open location`.
+    @objc private func handleGetURL(_ event: NSAppleEventDescriptor, withReply reply: NSAppleEventDescriptor) {
+        guard let text = event.paramDescriptor(forKeyword: AEKeyword(keyDirectObject))?.stringValue else { return }
+        AppModel.active?.openExternalLink(text)
+        Self.showMainWindow()
+    }
+
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        AppModel.active?.dockMenu()
+    }
+
+    /// Brings the main window forward, out of the Dock if minimized.
+    /// Returns false when it is not there to show (SwiftUI reopens it).
+    @discardableResult
+    static func showMainWindow() -> Bool {
+        let target = NSApp.windows.first { $0.frameAutosaveName == "Main" }
+            ?? NSApp.windows.first { $0.canBecomeMain }
+        guard let target else { return false }
+        NSApp.activate()
+        target.deminiaturize(nil)
+        target.makeKeyAndOrderFront(nil)
+        return true
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -47,15 +81,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag {
-            let target = sender.windows.first { $0.frameAutosaveName == "Main" }
-                ?? sender.windows.first { $0.canBecomeMain }
-            if let target {
-                target.deminiaturize(nil)
-                target.makeKeyAndOrderFront(nil)
-                return false
-            }
-        }
+        if !flag, Self.showMainWindow() { return false }
         return true
     }
 

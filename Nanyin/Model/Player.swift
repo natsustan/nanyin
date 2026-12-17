@@ -68,6 +68,10 @@ final class Player {
     @ObservationIgnored var onTrackCounted: (CoreTrack) -> Void = { _ in }
     /// Called when the listener starts a playlist, album or other context here.
     @ObservationIgnored var onContextStarted: (String) -> Void = { _ in }
+    /// Called once when a new song starts playing on this Mac (not again
+    /// for a pause and resume, or for the same song's metadata arriving).
+    @ObservationIgnored var onTrackStarted: (CoreTrack) -> Void = { _ in }
+    @ObservationIgnored private var announcedURI: String?
 
     private let session: PlaybackSession
     /// What was playing when the session dropped, when the core could not
@@ -357,6 +361,7 @@ final class Player {
 
     func signOut() {
         resetListen()
+        announcedURI = nil
         clearDisplayHints()
         resumePoint = nil
         loadingURI = nil
@@ -390,6 +395,7 @@ final class Player {
             self.track = resolved
             if let requestedURI, resolved.matches(uri: requestedURI) { self.requestedURI = nil }
             noteTrackChanged(resolved)
+            announceIfStarted()
         case .loading(let uri, let ms):
             loadingURI = uri
             activeTrackURI = uri
@@ -406,6 +412,7 @@ final class Player {
             if requestedURI == uri { requestedURI = nil }
             position = Position(ms: ms, at: .now, advancing: true)
             notePlaying(uri: uri)
+            announceIfStarted()
         case .position(let uri, let ms):
             activeTrackURI = uri
             position = Position(ms: ms, at: .now, advancing: isPlaying)
@@ -422,6 +429,7 @@ final class Player {
             requestedURI = nil
             activeTrackURI = nil
             contextURI = nil
+            announcedURI = nil
             position = position.continued(advancing: false)
             resetListen()
         case .unavailable(let uri):
@@ -471,6 +479,15 @@ final class Player {
         case .connected, .connectFailed:
             break
         }
+    }
+
+    /// Reports the song once it plays here: either event may come first.
+    private func announceIfStarted() {
+        guard isPlaying, let track, let activeTrackURI, track.matches(uri: activeTrackURI),
+              announcedURI != track.uri
+        else { return }
+        announcedURI = track.uri
+        onTrackStarted(track)
     }
 
     /// Keeps the track, its context and the position, ready for the next

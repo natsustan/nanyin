@@ -21,6 +21,7 @@ final class AppModel {
     let recents: RecentContextsStore
     let navigator = Navigator()
     let notices = Notices()
+    let outputs: AudioOutputs
     /// The credits sheet on the main window, while open.
     var credits: TrackCredits?
     /// Whether the right-hand synced lyrics pane is open.
@@ -29,6 +30,11 @@ final class AppModel {
     /// saved playback credential yet; cleared once playback connects or is skipped.
     private var showPlaybackOnboarding = false
     private let nowPlaying: NowPlayingBridge?
+    private let notifier: TrackNotifier?
+    /// A `spotify:` link another app opened before the library was up.
+    @ObservationIgnored private var pendingLink: SpotifyTarget?
+    /// A linked song waiting for playback to finish connecting.
+    @ObservationIgnored private var linkedTrack: (uri: String, at: Date)?
     @ObservationIgnored private var linkLookupTask: Task<Void, Never>?
     @ObservationIgnored private var languageChangeTask: Task<Void, Never>?
 
@@ -70,6 +76,9 @@ final class AppModel {
             activateEngine: !secondaryInstance
         )
         player = Player(session: session, notices: notices)
+        outputs = AudioOutputs(apply: secondaryInstance
+            ? { _ in }
+            : { PlaybackEngine.shared.setOutput(deviceName: $0) })
         connect = ConnectDevices(api: account.api, session: session, player: player, notices: notices)
         lyrics = LyricsModel(session: session, transport: proxy.transport, bundleID: bundleID)
         stars = Stars(api: account.api)
@@ -78,6 +87,9 @@ final class AppModel {
         library = Library(
             api: account.api, stars: stars, session: session, history: history, recents: recents, notices: notices)
         nowPlaying = secondaryInstance ? nil : NowPlayingBridge(player: player)
+        let notifier = secondaryInstance ? nil : TrackNotifier(player: player, settings: settings)
+        self.notifier = notifier
+        player.onTrackStarted = { track in notifier?.trackStarted(track) }
         navigator.willShow = { [library] route in library.prepare(route) }
         proxy.onPlaybackProxyChanged = { [session] url in session.updateProxy(url) }
         settings.onPlaybackConfigChanged = { [session] in session.applyPlaybackSettings() }
@@ -128,9 +140,12 @@ final class AppModel {
             session.start(for: profile.id)
             showPlaybackOnboarding = profile.isPremium && !session.hasStoredCredentials
             library.signedIn(as: profile.id, showing: navigator.current)
+            openPendingLink()
         }
         session.onReady = { [weak self] in
             self?.showPlaybackOnboarding = false
+            self?.openPendingLink()
+            self?.playLinkedTrack()
         }
         account.retrySavedSignIn()
         // Spotify refused the saved grant during some request: sign out
@@ -164,25 +179,64 @@ final class AppModel {
             navigator.go(to: .playlist(id: id))
         case .track(let id):
             player.play(trackURI: target.uri)
-            let from = navigator.current
-            let api = account.api
-            linkLookupTask = Task { [weak self] in
-                guard let track = try? await api.track(id),
-                      !Task.isCancelled,
-                      let self,
-                      self.account.profile != nil,
-                      self.navigator.current == from,
-                      let albumURI = track.album?.uri,
-                      let route = Route(uri: albumURI)
-                else { return }
-                self.navigator.go(to: route)
-            }
+            showAlbum(ofTrack: id)
         }
+    }
+
+    /// Opens the song's album, unless the listener moved on meanwhile.
+    private func showAlbum(ofTrack id: String) {
+        let from = navigator.current
+        let api = account.api
+        linkLookupTask = Task { [weak self] in
+            guard let track = try? await api.track(id),
+                  !Task.isCancelled,
+                  let self,
+                  self.account.profile != nil,
+                  self.navigator.current == from,
+                  let albumURI = track.album?.uri,
+                  let route = Route(uri: albumURI)
+            else { return }
+            self.navigator.go(to: route)
+        }
+    }
+
+    /// A `spotify:` link another app opened: a browser's "Open in Spotify",
+    /// `open spotify:…` or AppleScript's `open location`. Opens like a link
+    /// pasted into search, once the library is up.
+    func openExternalLink(_ text: String) {
+        guard let target = SpotifyLink.parse(text) else { return }
+        linkedTrack = nil
+        pendingLink = target
+        openPendingLink()
+    }
+
+    private func openPendingLink() {
+        guard let target = pendingLink, showsLibrary else { return }
+        pendingLink = nil
+        guard case .track(let id) = target, !session.isReady else {
+            openSpotifyLink(target)
+            return
+        }
+        // Playback is still connecting (the link launched Nanyin): show the
+        // album now and play the song if the session comes up shortly.
+        linkLookupTask?.cancel()
+        linkedTrack = (target.uri, .now)
+        showAlbum(ofTrack: id)
+    }
+
+    /// Plays a linked song that waited for playback, unless it waited too
+    /// long or something else has started since.
+    private func playLinkedTrack() {
+        guard let linked = linkedTrack else { return }
+        linkedTrack = nil
+        guard Date.now.timeIntervalSince(linked.at) < 30, !player.isPlaying, !player.isLoading else { return }
+        player.play(trackURI: linked.uri)
     }
 
     func skipPlaybackSetup() {
         session.cancelAuthorize()
         showPlaybackOnboarding = false
+        openPendingLink()
     }
 
     func showCredits(trackID: String, title: String, artists: String) {
@@ -208,6 +262,8 @@ final class AppModel {
     func signOut() async {
         linkLookupTask?.cancel()
         linkLookupTask = nil
+        pendingLink = nil
+        linkedTrack = nil
         languageChangeTask?.cancel()
         languageChangeTask = nil
         credits = nil

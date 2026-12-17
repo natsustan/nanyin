@@ -1,13 +1,17 @@
 import NanyinKit
 import SwiftUI
 
-/// Standard macOS Settings window (`⌘,`) for playback quality, Connect device
-/// name, network proxy, cache management, and diagnostics.
+/// Standard macOS Settings window (`⌘,`) for notifications and links,
+/// playback quality and output, Connect device name, network proxy, cache
+/// management, and diagnostics.
 struct SettingsView: View {
     @Environment(AppModel.self) private var app
-    @State private var selectedTab: Tab = .playback
+    @State private var selectedTab: Tab = .general
+    @State private var handlesLinks = SpotifyLinkHandler.isDefault
+    @State private var linkHandlerError: String?
 
     enum Tab: String, CaseIterable, Identifiable {
+        case general = "General"
         case playback = "Playback"
         case network = "Network"
         case storage = "Storage & Logs"
@@ -16,6 +20,7 @@ struct SettingsView: View {
 
         var icon: String {
             switch self {
+            case .general: "gearshape"
             case .playback: "speaker.wave.2"
             case .network: "network"
             case .storage: "internaldrive"
@@ -29,6 +34,7 @@ struct SettingsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     switch selectedTab {
+                    case .general: generalPane
                     case .playback: playbackPane
                     case .network: networkPane
                     case .storage: storagePane
@@ -41,7 +47,10 @@ struct SettingsView: View {
         }
         .frame(width: 470, height: 420)
         .preferredColorScheme(.dark)
-        .onAppear { app.settings.refreshCacheSize() }
+        .onAppear {
+            app.settings.refreshCacheSize()
+            handlesLinks = SpotifyLinkHandler.isDefault
+        }
         .onDisappear {
             app.settings.discardTransientState()
             app.proxy.discardUnsavedChanges()
@@ -71,11 +80,66 @@ struct SettingsView: View {
         .hairline(.bottom, Theme.graphiteEdge)
     }
 
+    // MARK: - General
+
+    private var generalPane: some View {
+        @Bindable var settings = app.settings
+        return VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle(isOn: $settings.notifiesTrackChanges) {
+                    Text("Show a notification when a song starts")
+                        .font(AquaFont.bold(12))
+                        .foregroundStyle(Theme.text)
+                }
+                .toggleStyle(.checkbox)
+                sectionNote("Only while Nanyin is in the background. macOS asks for permission the first time; change it later in System Settings → Notifications.")
+            }
+
+            Divider().overlay(Theme.divider)
+
+            VStack(alignment: .leading, spacing: 6) {
+                sectionHeading("Spotify Links")
+                HStack(spacing: 10) {
+                    Text(handlesLinks ? "Nanyin opens spotify: links." : "Another app opens spotify: links.")
+                        .font(AquaFont.regular(12))
+                        .foregroundStyle(Theme.text)
+                    Spacer()
+                    Button("Open Links in Nanyin") {
+                        Task {
+                            linkHandlerError = await SpotifyLinkHandler.makeDefault()
+                            handlesLinks = SpotifyLinkHandler.isDefault
+                        }
+                    }
+                    .buttonStyle(TexturedButtonStyle())
+                    .disabled(handlesLinks)
+                }
+                sectionNote("“Open in Spotify” on the web, and spotify: links in other apps, open here: songs play, and albums, artists and playlists open their page.")
+                if let linkHandlerError {
+                    Text(linkHandlerError)
+                        .font(AquaFont.regular(11.5))
+                        .foregroundStyle(Theme.hex(0xF08B7D))
+                }
+            }
+        }
+    }
+
     // MARK: - Playback
 
     private var playbackPane: some View {
         @Bindable var settings = app.settings
         return VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 6) {
+                sectionHeading("Output")
+                outputMenu
+                sectionNote(
+                    app.outputs.chosenIsMissing
+                        ? "\(app.outputs.chosenName ?? "The chosen device") is not connected; playing through the system default until it is."
+                        : "Nanyin can play through another device than the rest of the Mac. Switching does not interrupt the song."
+                )
+            }
+
+            Divider().overlay(Theme.divider)
+
             VStack(alignment: .leading, spacing: 6) {
                 sectionHeading("Audio Quality")
                 HStack(spacing: 6) {
@@ -145,6 +209,34 @@ struct SettingsView: View {
                 sectionNote("Shown as “\(settings.effectiveDeviceName)” in other Spotify apps. Leave blank for the default name.")
             }
         }
+    }
+
+    private var outputMenu: some View {
+        let outputs = app.outputs
+        let title = outputs.chosenUID == nil
+            ? outputs.systemDefaultTitle
+            : outputs.chosen?.name ?? "\(outputs.chosenName ?? "Device") (Not Connected)"
+        return Menu {
+            Button {
+                outputs.choose(nil)
+            } label: {
+                Text(outputs.chosenUID == nil ? "✓ \(outputs.systemDefaultTitle)" : outputs.systemDefaultTitle)
+            }
+            Divider()
+            ForEach(outputs.devices) { device in
+                Button {
+                    outputs.choose(device)
+                } label: {
+                    Text(outputs.chosenUID == device.uid ? "✓ \(device.name)" : device.name)
+                }
+            }
+        } label: {
+            Text("\(title) ▾")
+                .font(AquaFont.bold(11))
+        }
+        .menuStyle(.button)
+        .buttonStyle(GraphiteActionButtonStyle())
+        .fixedSize()
     }
 
     // MARK: - Network

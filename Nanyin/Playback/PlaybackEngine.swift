@@ -50,6 +50,16 @@ final class PlaybackEngine {
         return json.withCString { nanyin_command($0) } == 0
     }
 
+    /// Plays through the output device of this Core Audio name, or the
+    /// system default for nil. Needs no session and holds for later ones.
+    func setOutput(deviceName: String?) {
+        if let deviceName {
+            deviceName.withCString { nanyin_set_output($0) }
+        } else {
+            nanyin_set_output(nil)
+        }
+    }
+
     func disconnect() {
         generation = 0
         failPending()
