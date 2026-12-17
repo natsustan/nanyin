@@ -104,7 +104,7 @@ pub struct Deck {
 struct Route {
     session: Session,
     reads: Arc<Reads>,
-    queue: QueueResolver,
+    queue: Arc<QueueResolver>,
 }
 
 /// A dropped session's playback, kept for the next session to take over:
@@ -284,13 +284,16 @@ impl Engine {
             ..SessionConfig::default()
         };
         // Credentials stay in memory: Swift persists them in the Keychain.
-        let cache = Cache::new(
-            None,
-            None,
-            config.audio_cache_dir.as_deref(),
-            config.audio_cache_limit,
-        )?
-        .with_memory_credentials();
+        // Cache::new walks the audio cache directory tree synchronously, so
+        // keep it off the Tokio worker pool.
+        let audio_cache_dir = config.audio_cache_dir;
+        let audio_cache_limit = config.audio_cache_limit;
+        let cache = tokio::task::spawn_blocking(move || {
+            Cache::new(None, None, audio_cache_dir.as_deref(), audio_cache_limit)
+                .map(Cache::with_memory_credentials)
+        })
+        .await
+        .map_err(|e| Failure::other(e.to_string()))??;
         let session = Session::new(session_config, Some(cache));
 
         let emit: Emit = Arc::new(emit);
@@ -298,7 +301,7 @@ impl Engine {
         let route = || Route {
             session: session.clone(),
             reads: reads.clone(),
-            queue: QueueResolver::new(reads.clone()),
+            queue: Arc::new(QueueResolver::new(reads.clone())),
         };
         let bitrate = parse_bitrate(config.bitrate);
         let deck = match &carried {
@@ -462,8 +465,8 @@ impl Deck {
             session.clone(),
             mixer.get_soft_volume(),
             // Plays through the device Swift chose (`output::choose`), which
-            // can change while the player lives.
-            || Box::new(OutputSink::new(AudioFormat::default())),
+            // can change while the player lives. Core Audio is natively F32.
+            || Box::new(OutputSink::new(AudioFormat::F32)),
         );
         let (refresh_tx, refresh_rx) = tokio::sync::mpsc::unbounded_channel();
         let deck = Self {
@@ -504,21 +507,21 @@ impl Deck {
                         continue;
                     },
                     Some(()) = refresh_rx.recv() => {
-                        let reads = {
+                        let target = {
                             let route = route
                                 .lock()
                                 .unwrap_or_else(|poisoned| poisoned.into_inner());
                             if route.session.is_invalid() {
                                 None
                             } else {
-                                let emit_clone = emit.clone();
-                                route.queue.refresh(move |event| emit_clone(event));
-                                Some(route.reads.clone())
+                                Some((route.queue.clone(), route.reads.clone()))
                             }
                         };
-                        let Some(reads) = reads else {
+                        let Some((queue, reads)) = target else {
                             continue;
                         };
+                        let emit_clone = emit.clone();
+                        queue.refresh(move |event| emit_clone(event));
                         if let Some((context_uri, playable)) = current_playing.clone()
                             && context_uri.starts_with("spotify:track:")
                         {
@@ -537,7 +540,7 @@ impl Deck {
                 now.lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .note(&event);
-                let reads = {
+                let (reads, queue_target) = {
                     let route = route
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -554,20 +557,28 @@ impl Deck {
                         // over or a missing song; `SessionEnded` follows.
                         continue;
                     }
-                    if let PlayerEvent::SetQueue {
+                    if matches!(event, PlayerEvent::SetQueue { .. }) {
+                        (None, Some(route.queue.clone()))
+                    } else {
+                        (Some(route.reads.clone()), None)
+                    }
+                };
+                if let (
+                    Some(queue),
+                    PlayerEvent::SetQueue {
                         context_uri,
                         next_tracks,
                         ..
-                    } = event
-                    {
-                        let emit = emit.clone();
-                        route
-                            .queue
-                            .update(context_uri, next_tracks, move |event| emit(event));
-                        continue;
-                    }
-                    route.reads.clone()
-                };
+                    },
+                ) = (queue_target, &event)
+                {
+                    let emit = emit.clone();
+                    queue.update(context_uri.clone(), next_tracks.clone(), move |event| {
+                        emit(event)
+                    });
+                    continue;
+                }
+                let reads = reads.expect("reads set unless SetQueue");
                 match event {
                     PlayerEvent::TrackChanged { audio_item } => {
                         relink_gen = relink_gen.wrapping_add(1);

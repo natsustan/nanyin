@@ -11,6 +11,8 @@ final class Pager<Item: Sendable, Cursor: Sendable> {
     typealias Page = (items: [Item], total: Int?, next: Cursor?)
 
     private(set) var items: [Item] = []
+    /// Monotonically increases whenever `items` changes, allowing O(1) diff checks.
+    private(set) var revision = 0
     private(set) var total: Int?
     private(set) var isLoading = false
     private(set) var error: String?
@@ -19,6 +21,7 @@ final class Pager<Item: Sendable, Cursor: Sendable> {
     private var generation = 0
     private var pagesLoaded = 0
     private let fetch: (Cursor) async throws -> Page
+    private var onExternalRetry: (() -> Void)?
 
     var hasMore: Bool { next != nil }
 
@@ -29,11 +32,20 @@ final class Pager<Item: Sendable, Cursor: Sendable> {
         loadMore()
     }
 
-    /// A list whose items are already known.
-    init(items: [Item]) {
+    /// A list whose items are already known, or externally driven by another model.
+    init(
+        items: [Item],
+        total: Int? = nil,
+        isLoading: Bool = false,
+        error: String? = nil,
+        onRetry: (() -> Void)? = nil
+    ) {
         self.first = nil
         self.items = items
-        total = items.count
+        self.total = total ?? (isLoading ? nil : items.count)
+        self.isLoading = isLoading
+        self.error = error
+        self.onExternalRetry = onRetry
         fetch = { _ in ([], nil, nil) }
     }
 
@@ -48,6 +60,7 @@ final class Pager<Item: Sendable, Cursor: Sendable> {
                 let page = try await fetch(cursor)
                 guard generation == currentGeneration else { return }
                 items += page.items
+                revision += 1
                 total = page.total
                 next = page.next
                 pagesLoaded += 1
@@ -65,8 +78,22 @@ final class Pager<Item: Sendable, Cursor: Sendable> {
     }
 
     func retry() {
+        if let onExternalRetry {
+            error = nil
+            onExternalRetry()
+            return
+        }
         error = nil
         loadMore()
+    }
+
+    /// Updates an externally-driven pager's items, total, loading, and error states.
+    func updateExternal(items: [Item], total: Int?, isLoading: Bool, error: String?) {
+        self.items = items
+        self.total = total
+        self.isLoading = isLoading
+        self.error = error
+        revision += 1
     }
 
     /// Discards loaded pages and fetches again from the beginning.
@@ -75,6 +102,7 @@ final class Pager<Item: Sendable, Cursor: Sendable> {
         generation += 1
         pagesLoaded = 0
         items = []
+        revision += 1
         total = nil
         error = nil
         isLoading = false
@@ -108,6 +136,7 @@ final class Pager<Item: Sendable, Cursor: Sendable> {
             }
         }
         items = kept
+        if !removed.isEmpty { revision += 1 }
         if let total { self.total = max(0, total - removed.count) }
         return Removal(entries: removed, generation: generation, pagesLoaded: pagesLoaded)
     }
@@ -129,6 +158,7 @@ final class Pager<Item: Sendable, Cursor: Sendable> {
             }
         }
         guard restored > 0 else { return }
+        revision += 1
         if let total {
             self.total = pagesLoaded == removal.pagesLoaded
                 ? total + restored
@@ -146,8 +176,10 @@ final class Pager<Item: Sendable, Cursor: Sendable> {
         Snapshot(items: items, generation: generation, pagesLoaded: pagesLoaded)
     }
 
-    func replaceItems(_ updated: [Item]) {
+    func replaceItems(_ updated: [Item], updateTotal: Bool = false) {
         items = updated
+        if updateTotal { total = updated.count }
+        revision += 1
     }
 
     /// Restores the pre-move prefix while preserving any pages fetched while
@@ -156,8 +188,10 @@ final class Pager<Item: Sendable, Cursor: Sendable> {
         guard generation == snapshot.generation else { return }
         if pagesLoaded == snapshot.pagesLoaded {
             items = snapshot.items
+            revision += 1
         } else if items.count >= snapshot.items.count {
             items = snapshot.items + items.dropFirst(snapshot.items.count)
+            revision += 1
         } else {
             reload()
         }

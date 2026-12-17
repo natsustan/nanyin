@@ -31,6 +31,7 @@ final class AlbumDetail {
         id: String,
         api: SpotifyWebAPI,
         notices: Notices,
+        initialSaved: Bool? = nil,
         isCurrentAccount: @escaping () -> Bool = { true },
         onSavedChange: @escaping (Album, Bool) -> Void = { _, _ in },
         onLibraryChanged: @escaping () -> Void = {}
@@ -40,6 +41,12 @@ final class AlbumDetail {
         self.isCurrentAccount = isCurrentAccount
         self.onSavedChange = onSavedChange
         self.onLibraryChanged = onLibraryChanged
+        if let initialSaved {
+            self.libraryStatus = .known(initialSaved)
+        } else {
+            let uri = "spotify:album:\(id)"
+            Task { await checkLibraryStatus(uri: uri) }
+        }
         Task {
             do {
                 let album = try await api.album(id)
@@ -49,7 +56,6 @@ final class AlbumDetail {
                     TrackRow(index: $0.offset, track: $0.element, album: album)
                 }
                 tracks = TrackList(rows: rows, contextURI: album.uri)
-                await checkLibraryStatus(for: album)
             } catch {
                 guard isCurrentAccount() else { return }
                 self.error = error.localizedDescription
@@ -60,12 +66,12 @@ final class AlbumDetail {
     func retryLibraryStatus() {
         guard let album, case .failed = libraryStatus else { return }
         libraryStatus = .loading
-        Task { await checkLibraryStatus(for: album) }
+        Task { await checkLibraryStatus(uri: album.uri) }
     }
 
-    private func checkLibraryStatus(for album: Album) async {
+    private func checkLibraryStatus(uri: String) async {
         do {
-            let saved = try await api.libraryContains([album.uri]).first
+            let saved = try await api.libraryContains([uri]).first
             guard isCurrentAccount() else { return }
             if let saved {
                 libraryStatus = .known(saved)
@@ -130,6 +136,8 @@ final class ArtistDetail {
     let topTracks: TrackList
 
     private var discographyPagers: [ArtistAlbumGroup: Pager<AlbumSummary, Int>] = [:]
+    @ObservationIgnored private var cachedDiscographyKey: (group: ArtistAlbumGroup, revision: Int)?
+    @ObservationIgnored private var cachedDiscography: [AlbumSummary] = []
 
     @ObservationIgnored private let api: SpotifyWebAPI
     @ObservationIgnored private let notices: Notices
@@ -181,15 +189,23 @@ final class ArtistDetail {
     }
 
     /// Deduplicates duplicate regional/clean editions while keeping distinct
-    /// album vs single releases with the same title.
+    /// album vs single releases with the same title. Cached per `(group, revision)`.
     var visibleDiscography: [AlbumSummary] {
         guard let pager = currentDiscography else { return [] }
+        let items = pager.items
+        let rev = pager.revision
+        if let key = cachedDiscographyKey, key.group == selectedGroup, key.revision == rev {
+            return cachedDiscography
+        }
         var seen = Set<String>()
-        return pager.items.filter { album in
+        let deduped = items.filter { album in
             let title = album.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let kind = (album.album_type ?? album.album_group ?? "").lowercased()
             return seen.insert("\(title)|\(kind)").inserted
         }
+        cachedDiscographyKey = (selectedGroup, rev)
+        cachedDiscography = deduped
+        return deduped
     }
 
     func retryArtist() {
@@ -200,12 +216,15 @@ final class ArtistDetail {
 
     private func loadArtist() {
         let id = artistID
+        let uri = "spotify:artist:\(id)"
+        if case .loading = libraryStatus {
+            Task { await checkLibraryStatus(uri: uri) }
+        }
         Task {
             do {
                 let artist = try await api.artist(id)
                 guard isCurrentAccount() else { return }
                 self.artist = artist
-                await checkLibraryStatus(for: artist)
             } catch {
                 guard isCurrentAccount() else { return }
                 self.error = error.localizedDescription
@@ -244,12 +263,12 @@ final class ArtistDetail {
     func retryLibraryStatus() {
         guard let artist, case .failed = libraryStatus else { return }
         libraryStatus = .loading
-        Task { await checkLibraryStatus(for: artist) }
+        Task { await checkLibraryStatus(uri: artist.uri) }
     }
 
-    private func checkLibraryStatus(for artist: Artist) async {
+    private func checkLibraryStatus(uri: String) async {
         do {
-            let following = try await api.libraryContains([artist.uri]).first
+            let following = try await api.libraryContains([uri]).first
             guard isCurrentAccount() else { return }
             if let following {
                 libraryStatus = .known(following)

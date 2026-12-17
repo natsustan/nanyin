@@ -13,8 +13,12 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
+
+/// Maximum queued packets in Rodio (~110 ms at ~18.5 ms/packet). Keeps audio
+/// glitch-free while making pause, seek, track skips and volume responsive.
+const MAX_BUFFERED_PACKETS: usize = 6;
 
 use cpal::traits::{DeviceTrait, HostTrait};
 use librespot_playback::{
@@ -49,11 +53,11 @@ pub fn choose(device: Option<String>) {
     // pairs one choice's device with another's count.
     let mut chosen = CHOICE.device.lock().unwrap_or_else(|p| p.into_inner());
     *chosen = device;
-    CHOICE.changes.fetch_add(1, Ordering::SeqCst);
+    CHOICE.changes.fetch_add(1, Ordering::Release);
 }
 
 fn changes() -> u64 {
-    CHOICE.changes.load(Ordering::SeqCst)
+    CHOICE.changes.load(Ordering::Acquire)
 }
 
 fn chosen() -> (u64, Option<String>) {
@@ -64,7 +68,7 @@ fn chosen() -> (u64, Option<String>) {
 struct Open {
     change: u64,
     sink: rodio::Sink,
-    _stream: rodio::OutputStream,
+    stream: rodio::OutputStream,
 }
 
 impl Open {
@@ -92,6 +96,10 @@ impl OutputSink {
 
     /// The open output, reopened first when the choice changed since.
     fn current(&mut self) -> SinkResult<&Open> {
+        let change = changes();
+        if self.open.as_ref().is_some_and(|open| open.change == change) {
+            return Ok(self.open.as_ref().expect("checked above"));
+        }
         let (change, device) = chosen();
         if self.open.as_ref().is_none_or(|open| open.change != change) {
             // Drop the old stream first: it stops at once, and two streams
@@ -106,7 +114,7 @@ impl OutputSink {
             self.open = Some(Open {
                 change,
                 sink,
-                _stream: stream,
+                stream,
             });
         }
         Ok(self.open.as_ref().expect("opened above"))
@@ -120,18 +128,18 @@ impl Sink for OutputSink {
         Ok(())
     }
 
-    /// Lets what is buffered play out, then pauses. Never fails: librespot's
-    /// player exits the process when stopping does.
+    /// Stops and discards buffered audio immediately without blocking on the
+    /// audio device (which would hang if a Bluetooth/USB output disappeared).
+    /// Replacing the `rodio::Sink` on the existing mixer marks the old sink
+    /// stopped in `Drop` (lock-free, non-blocking) so a subsequent `start()`
+    /// never plays a stale tail and does not reopen Core Audio.
+    /// Never fails: librespot's player exits the process when stopping does.
     fn stop(&mut self) -> SinkResult<()> {
         self.running = false;
-        if let Some(open) = &self.open {
-            // Unlike Rodio's `sleep_until_end`, gives up on a device that
-            // no longer plays (about half a second is buffered).
-            let deadline = Instant::now() + Duration::from_secs(2);
-            while !open.sink.empty() && !open.superseded() && Instant::now() < deadline {
-                thread::sleep(Duration::from_millis(10));
-            }
-            open.sink.pause();
+        if let Some(open) = &mut self.open {
+            let fresh = rodio::Sink::connect_new(open.stream.mixer());
+            fresh.pause();
+            open.sink = fresh;
         }
         Ok(())
     }
@@ -148,11 +156,8 @@ impl Sink for OutputSink {
         );
         let open = self.current()?;
         open.sink.append(source);
-        // About half a second buffered, like librespot's Rodio sink: a
-        // change of device cuts at most that much. A device that went away
-        // never drains; the next packet goes to the one chosen instead.
-        while open.sink.len() > 26 && !open.superseded() {
-            thread::sleep(Duration::from_millis(10));
+        while open.sink.len() > MAX_BUFFERED_PACKETS && !open.superseded() {
+            thread::sleep(Duration::from_millis(5));
         }
         Ok(())
     }

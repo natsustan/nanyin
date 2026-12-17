@@ -209,18 +209,26 @@ final class PlaybackSession {
         if !connectStored() { state = .notSetUp }
     }
 
-    func signOut() {
+    /// Tears down the active playback session and resets state to `.notSetUp`
+    /// while keeping the stored reusable librespot credential intact (used when
+    /// Web API profile verification fails without a playback auth refusal).
+    func disconnectPreservingCredentials() {
         authorizeTask?.cancel()
         authorizeTask = nil
         authorizeURL = nil
         retryTask?.cancel()
         settingsReconnectTask?.cancel()
         carrying = false
+        policy.reset()
         engine?.disconnect()
         connectedAcceptLanguage = nil
-        saveCredentials(nil)
         expectedUsername = nil
         state = .notSetUp
+    }
+
+    func signOut() {
+        disconnectPreservingCredentials()
+        saveCredentials(nil)
     }
 
     /// Sends a command to the session; returns why it could not, if it could not.
@@ -247,7 +255,7 @@ final class PlaybackSession {
     }
 
     /// Reads waiting for a connection in progress to finish.
-    @ObservationIgnored private var readyWaiters: [CheckedContinuation<Void, any Error>] = []
+    @ObservationIgnored private var readyWaiters: [(id: UUID, continuation: CheckedContinuation<Void, any Error>)] = []
 
     /// A page of a playlist, read through the session rather than the Web API.
     func readPlaylist(id: String, offset: Int) async throws -> SessionPlaylistPage {
@@ -296,20 +304,50 @@ final class PlaybackSession {
         try await request(.relatedArtists(artistID: artistID))
     }
 
-    private func request<T: Decodable>(_ ask: CoreAsk) async throws -> T {
+    private func request<T: Decodable & Sendable>(_ ask: CoreAsk) async throws -> T {
         try await untilReady()
+        try Task.checkCancellation()
         guard let engine else { throw ReadError.notConnected }
         return try await engine.request(ask)
     }
 
     /// Waits out a connection in progress (just after launch, or a
-    /// reconnect); fails at once if none is coming.
+    /// reconnect); fails at once if none is coming, and exits immediately on
+    /// task cancellation.
     private func untilReady() async throws {
+        try Task.checkCancellation()
         switch state {
         case .ready: return
-        case .connecting, .authorizing, .waiting: try await withCheckedThrowingContinuation { readyWaiters.append($0) }
+        case .connecting, .authorizing, .waiting:
+            let id = UUID()
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                    if Task.isCancelled {
+                        continuation.resume(throwing: CancellationError())
+                        return
+                    }
+                    switch state {
+                    case .ready:
+                        continuation.resume()
+                    case .connecting, .authorizing, .waiting:
+                        readyWaiters.append((id, continuation))
+                    default:
+                        continuation.resume(throwing: ReadError.notConnected)
+                    }
+                }
+            } onCancel: {
+                Task { @MainActor [weak self] in
+                    self?.cancelReadyWaiter(id: id)
+                }
+            }
         default: throw ReadError.notConnected
         }
+    }
+
+    private func cancelReadyWaiter(id: UUID) {
+        guard let index = readyWaiters.firstIndex(where: { $0.id == id }) else { return }
+        let waiter = readyWaiters.remove(at: index)
+        waiter.continuation.resume(throwing: CancellationError())
     }
 
     private func resumeReadyWaiters() {
@@ -321,7 +359,7 @@ final class PlaybackSession {
         }
         let waiters = readyWaiters
         readyWaiters = []
-        for waiter in waiters { waiter.resume(with: result) }
+        for waiter in waiters { waiter.continuation.resume(with: result) }
     }
 
     // MARK: Connecting

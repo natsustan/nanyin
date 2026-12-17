@@ -52,10 +52,16 @@ final class Account {
 
     private(set) var state: State = .restoring {
         didSet {
-            if case .signedIn(let profile) = state, oldValue != state { onSignedIn(profile) }
+            if case .signedIn(let profile) = state {
+                if case .signedIn(let previous) = oldValue, previous.id == profile.id { return }
+                onSignedIn(profile)
+            } else if case .signedIn = oldValue {
+                onSessionLost()
+            }
         }
     }
     var onSignedIn: (UserProfile) -> Void = { _ in }
+    var onSessionLost: () -> Void = {}
     var clientID: String {
         didSet {
             let cleaned = clientID.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -69,6 +75,7 @@ final class Account {
     private let oauth: SpotifyOAuth
     private var signInTask: Task<Void, Never>?
     private static let clientIDKey = "WebAPIClientID"
+    private static let cachedProfileKey = "CachedUserProfile"
 
     var profile: UserProfile? {
         if case .signedIn(let profile) = state { profile } else { nil }
@@ -104,11 +111,42 @@ final class Account {
     private func restore() async {
         guard await auth.isSignedIn else {
             guard !Task.isCancelled else { return }
+            Self.saveCachedProfile(nil)
             state = .signedOut
             return
         }
         guard !Task.isCancelled else { return }
+        if let cached = Self.loadCachedProfile() {
+            // Show the library and start playback/library loads in parallel at once,
+            // then validate `/me` quietly in the background.
+            state = .signedIn(cached)
+            await verifyProfile(cached: cached)
+            return
+        }
         await loadProfile(fromRestore: true)
+    }
+
+    private func verifyProfile(cached: UserProfile) async {
+        do {
+            let fresh = try await api.me()
+            guard !Task.isCancelled else { return }
+            Self.saveCachedProfile(fresh)
+            if fresh != cached {
+                state = .signedIn(fresh)
+            }
+        } catch is CancellationError {
+        } catch WebAPIError.http(403, _) {
+            Self.saveCachedProfile(nil)
+            await auth.signOut()
+            guard !Task.isCancelled else { return }
+            state = .failed(.accountNotAllowed, canRetrySaved: false)
+        } catch WebAPIError.signedOut, OAuthError.grantRevoked {
+            Self.saveCachedProfile(nil)
+            guard !Task.isCancelled else { return }
+            state = .failed(.expired, canRetrySaved: false)
+        } catch {
+            // Keep the cached shell usable on transient network errors; never storm retries.
+        }
     }
 
     /// Explicit user action only: opens the browser.
@@ -153,6 +191,7 @@ final class Account {
     func signOut() async {
         signInTask?.cancel()
         signInTask = nil
+        Self.saveCachedProfile(nil)
         await auth.signOut()
         state = .signedOut
     }
@@ -162,22 +201,38 @@ final class Account {
         do {
             let profile = try await api.me()
             guard !Task.isCancelled else { return }
+            Self.saveCachedProfile(profile)
             state = .signedIn(profile)
         } catch is CancellationError {
         } catch WebAPIError.http(403, _) {
             // Development Mode rejects accounts not added to the app or when
             // the app owner lacks Premium. Discard the unusable grant so the
             // listener can sign in with the right account.
+            Self.saveCachedProfile(nil)
             await auth.signOut()
             guard !Task.isCancelled else { return }
             state = .failed(.accountNotAllowed, canRetrySaved: false)
         } catch WebAPIError.signedOut, OAuthError.grantRevoked {
+            Self.saveCachedProfile(nil)
             guard !Task.isCancelled else { return }
             state = fromRestore ? .failed(.expired, canRetrySaved: false) : .signedOut
         } catch {
             guard !Task.isCancelled else { return }
             let hasSaved = await auth.isSignedIn
             state = .failed(.other(error.localizedDescription), canRetrySaved: hasSaved)
+        }
+    }
+
+    private static func loadCachedProfile() -> UserProfile? {
+        guard let data = UserDefaults.standard.data(forKey: cachedProfileKey) else { return nil }
+        return try? JSONDecoder().decode(UserProfile.self, from: data)
+    }
+
+    private static func saveCachedProfile(_ profile: UserProfile?) {
+        if let profile, let data = try? JSONEncoder().encode(profile) {
+            UserDefaults.standard.set(data, forKey: cachedProfileKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: cachedProfileKey)
         }
     }
 }

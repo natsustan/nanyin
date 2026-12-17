@@ -9,6 +9,7 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::{Arc, Mutex, MutexGuard},
+    time::{Duration, Instant},
 };
 
 use http::{
@@ -42,8 +43,15 @@ const TOP: usize = 10;
 /// Lists kept between pages of one read; past this the least recently
 /// read is let go.
 const KEPT: usize = 8;
-/// Tracks remembered; past this the memory starts over.
+/// How long a playlist's first page stays fresh when flipping back and forth.
+const PLAYLIST_TTL: Duration = Duration::from_secs(30);
+/// Artist top-tracks cache capacity and lifetime, aligned with Pathfinder.
+const TOP_TRACKS_CACHE_LIMIT: usize = 32;
+const TOP_TRACKS_CACHE_AGE: Duration = Duration::from_secs(600);
+/// Tracks remembered; past this the oldest quarter is evicted instead of
+/// clearing the whole cache.
 const REMEMBERED: usize = 2000;
+const REMEMBERED_AFTER_EVICT: usize = 1500;
 
 #[derive(Debug, Serialize, PartialEq)]
 pub struct PlaylistPage {
@@ -132,15 +140,30 @@ struct KeptPlaylist {
     name: Option<String>,
     description: Option<String>,
     images: Vec<Image>,
+    fetched_at: Instant,
 }
+
+type InFlightKey = (u64, String);
+type InFlightOutcome = Option<Result<(), String>>;
+type InFlightReceiver = tokio::sync::watch::Receiver<InFlightOutcome>;
+type InFlightSender = tokio::sync::watch::Sender<InFlightOutcome>;
 
 #[derive(Default)]
 struct CacheState {
     accept_language: Option<String>,
     generation: u64,
+    tick: u64,
     /// Most recently read last.
     lists: VecDeque<(String, Arc<KeptPlaylist>)>,
-    known: HashMap<String, Track>,
+    /// URI -> (last-access tick, track).
+    known: HashMap<String, (u64, Track)>,
+    /// In-flight `/extended-metadata` lookups keyed by `(generation, uri)`,
+    /// coalescing concurrent callers without leaking across language changes.
+    /// Value is `None` while pending, `Some(Ok(()))` on success, or
+    /// `Some(Err(message))` if the leader failed or was cancelled.
+    in_flight: HashMap<InFlightKey, InFlightReceiver>,
+    /// Artist id -> (fetched_at, top tracks).
+    top_tracks: HashMap<String, (Instant, Vec<Track>)>,
 }
 
 pub struct Reads {
@@ -181,6 +204,8 @@ impl Reads {
             state.generation = state.generation.wrapping_add(1);
             state.known.clear();
             state.lists.clear();
+            state.top_tracks.clear();
+            state.in_flight.clear();
         }
         self.pathfinder.set_accept_language(sanitized);
     }
@@ -205,9 +230,13 @@ impl Reads {
         self.pathfinder.related_artists(id).await
     }
 
-    /// One page of a playlist's songs. The first page fetches the list afresh.
+    /// One page of a playlist's songs. Reuses a freshly fetched list when
+    /// navigating back within `PLAYLIST_TTL`, and always reuses it for later pages.
     pub async fn playlist(&self, id: &str, offset: usize) -> Result<PlaylistPage, Error> {
-        let kept = match self.kept(id).filter(|_| offset > 0) {
+        let kept = match self
+            .kept(id)
+            .filter(|kept| offset > 0 || kept.fetched_at.elapsed() < PLAYLIST_TTL)
+        {
             Some(kept) => kept,
             None => self.fetch(id).await?,
         };
@@ -244,14 +273,40 @@ impl Reads {
 
     /// An artist's most played songs in the account's country (or
     /// worldwide when Spotify ranks none there): one artist fetch, then one
-    /// batched track lookup.
+    /// batched track lookup, cached briefly like Pathfinder artist data.
     pub async fn top_tracks(&self, id: &str) -> Result<Vec<Track>, Error> {
+        let lang_gen = {
+            let state = self.lock_state();
+            if let Some((at, tracks)) = state.top_tracks.get(id)
+                && at.elapsed() < TOP_TRACKS_CACHE_AGE
+            {
+                return Ok(tracks.clone());
+            }
+            state.generation
+        };
         let uri = SpotifyUri::Artist {
             id: SpotifyId::from_base62(id)?,
         };
         let artist = Artist::get(&self.session, &uri).await?;
         let uris = top_track_uris(&artist.top_tracks, &self.session.country());
-        Ok(self.tracks(&uris).await?.into_iter().flatten().collect())
+        let tracks: Vec<Track> = self.tracks(&uris).await?.into_iter().flatten().collect();
+        let mut state = self.lock_state();
+        if state.generation == lang_gen {
+            if state.top_tracks.len() >= TOP_TRACKS_CACHE_LIMIT
+                && !state.top_tracks.contains_key(id)
+                && let Some(oldest) = state
+                    .top_tracks
+                    .iter()
+                    .min_by_key(|(_, (at, _))| *at)
+                    .map(|(key, _)| key.clone())
+            {
+                state.top_tracks.remove(&oldest);
+            }
+            state
+                .top_tracks
+                .insert(id.to_owned(), (Instant::now(), tracks.clone()));
+        }
+        Ok(tracks)
     }
 
     /// A song's credits: one request, made when the listener asks.
@@ -298,48 +353,147 @@ impl Reads {
 
     async fn track_cover_file_id(&self, id: &SpotifyId) -> Option<String> {
         let uri = SpotifyUri::Track { id: *id };
+        if let Some(cover_url) = self
+            .cached_track(&uri.to_uri())
+            .and_then(|track| track.cover_url)
+            && let Some(file_id) = extract_cover_file_id(&cover_url)
+        {
+            return Some(file_id.to_owned());
+        }
         let track = SessionTrack::get(&self.session, &uri).await.ok()?;
         track.album.covers.first().map(|cover| cover.id.to_string())
     }
 
     /// Returns a track already in the session metadata cache, without network I/O.
     pub fn cached_track(&self, uri: &str) -> Option<Track> {
-        self.lock_state().known.get(uri).cloned()
+        let mut state = self.lock_state();
+        let tick = next_tick(&mut state.tick);
+        let entry = state.known.get_mut(uri)?;
+        entry.0 = tick;
+        Some(entry.1.clone())
+    }
+
+    /// Whether `uri` is already present in the session metadata cache.
+    pub fn has_cached_track(&self, uri: &str) -> bool {
+        self.lock_state().known.contains_key(uri)
     }
 
     /// The tracks at `uris`, in order; none where Spotify has no song.
-    /// Known tracks are not asked for again; the rest go in one request.
+    /// Known tracks are not asked for again; concurrent requests for the same
+    /// URI coalesce, and remaining URIs go in batched requests (≤ 50 each).
     pub async fn tracks(&self, uris: &[SpotifyUri]) -> Result<Vec<Option<Track>>, Error> {
         let keys: Vec<String> = uris.iter().map(SpotifyUri::to_uri).collect();
-        let (lang_gen, headers, missing) = {
-            let state = self.lock_state();
+        let (lang_gen, headers, to_fetch, waits, mut guard) = {
+            let mut state = self.lock_state();
+            let lang_gen = state.generation;
             let mut seen = HashSet::new();
-            let missing: Vec<String> = keys
-                .iter()
-                .filter(|key| !state.known.contains_key(*key) && seen.insert(key.as_str()))
-                .cloned()
-                .collect();
+            let mut to_fetch = Vec::new();
+            let mut waits = Vec::new();
+            let mut senders = Vec::new();
+            for key in &keys {
+                if !key.starts_with("spotify:track:")
+                    || state.known.contains_key(key)
+                    || !seen.insert(key.as_str())
+                {
+                    continue;
+                }
+                let flight_key = (lang_gen, key.clone());
+                if let Some(rx) = state.in_flight.get(&flight_key) {
+                    waits.push((key.clone(), rx.clone()));
+                } else {
+                    let (tx, rx) = tokio::sync::watch::channel(None);
+                    state.in_flight.insert(flight_key.clone(), rx);
+                    to_fetch.push(key.clone());
+                    senders.push((flight_key, tx));
+                }
+            }
             (
-                state.generation,
+                lang_gen,
                 headers_for(state.accept_language.as_deref()),
-                missing,
+                to_fetch,
+                waits,
+                InFlightGuard {
+                    reads: self,
+                    entries: senders,
+                    outcome: Err("lookup cancelled".into()),
+                },
             )
         };
-        let found = if !missing.is_empty() {
-            self.look_up(&missing, headers).await?
-        } else {
-            HashMap::new()
-        };
-        let mut state = self.lock_state();
-        if !found.is_empty() && state.generation == lang_gen {
-            if state.known.len() + found.len() > REMEMBERED {
-                state.known.clear();
+
+        let mut fetched_fallback: Option<HashMap<String, Track>> = None;
+        if !to_fetch.is_empty() {
+            let mut found = HashMap::new();
+            for chunk in to_fetch.chunks(PAGE) {
+                match self.look_up(chunk, headers.clone()).await {
+                    Ok(batch) => found.extend(batch),
+                    Err(error) => {
+                        guard.outcome = Err(error.to_string());
+                        return Err(error);
+                    }
+                }
             }
-            state.known.extend(found.clone());
+            let mut state = self.lock_state();
+            if !found.is_empty() && state.generation == lang_gen {
+                if state.known.len() + found.len() > REMEMBERED {
+                    evict_oldest_known(&mut state.known, REMEMBERED_AFTER_EVICT);
+                }
+                for (uri, track) in found {
+                    let tick = next_tick(&mut state.tick);
+                    state.known.insert(uri, (tick, track));
+                }
+            } else if !found.is_empty() {
+                fetched_fallback = Some(found);
+            }
+            drop(state);
+            guard.outcome = Ok(());
         }
+        drop(guard);
+
+        let mut retry_uris = Vec::new();
+        for (uri, mut rx) in waits {
+            let outcome = rx.wait_for(|done| done.is_some()).await.ok().and_then(|v| v.clone());
+            if !matches!(outcome, Some(Ok(()))) {
+                retry_uris.push(uri);
+            }
+        }
+        if !retry_uris.is_empty() {
+            // Leader failed or was cancelled: retry once directly so waiters never
+            // silently drop tracks or cache empty top_tracks.
+            let retry_headers = self.language_headers();
+            let mut retried = HashMap::new();
+            for chunk in retry_uris.chunks(PAGE) {
+                retried.extend(self.look_up(chunk, retry_headers.clone()).await?);
+            }
+            let mut state = self.lock_state();
+            if !retried.is_empty() && state.generation == lang_gen {
+                if state.known.len() + retried.len() > REMEMBERED {
+                    evict_oldest_known(&mut state.known, REMEMBERED_AFTER_EVICT);
+                }
+                for (uri, track) in retried {
+                    let tick = next_tick(&mut state.tick);
+                    state.known.insert(uri, (tick, track));
+                }
+            } else if !retried.is_empty() {
+                fetched_fallback
+                    .get_or_insert_with(HashMap::new)
+                    .extend(retried);
+            }
+        }
+
+        let mut state = self.lock_state();
         Ok(keys
             .iter()
-            .map(|key| found.get(key).or_else(|| state.known.get(key)).cloned())
+            .map(|key| {
+                if let Some(fallback) = &fetched_fallback
+                    && let Some(track) = fallback.get(key)
+                {
+                    return Some(track.clone());
+                }
+                let tick = next_tick(&mut state.tick);
+                let entry = state.known.get_mut(key)?;
+                entry.0 = tick;
+                Some(entry.1.clone())
+            })
             .collect())
     }
 
@@ -382,6 +536,7 @@ impl Reads {
             name,
             description,
             images,
+            fetched_at: Instant::now(),
         });
         let mut state = self.lock_state();
         if state.generation == lang_gen {
@@ -510,6 +665,66 @@ fn resolve_image_url(reference: &str, template: &str) -> Option<String> {
         .map(|id| template.replace("{file_id}", id))
 }
 
+fn next_tick(tick: &mut u64) -> u64 {
+    *tick = tick.wrapping_add(1);
+    *tick
+}
+
+/// Evicts the least-recently-used tracks until at most `target` remain.
+fn evict_oldest_known(known: &mut HashMap<String, (u64, Track)>, target: usize) {
+    if known.len() <= target {
+        return;
+    }
+    let remove_count = known.len() - target;
+    let mut ticks: Vec<u64> = known.values().map(|(tick, _)| *tick).collect();
+    let (_, &mut cutoff, _) = ticks.select_nth_unstable(remove_count - 1);
+    let mut removed = 0usize;
+    known.retain(|_, (tick, _)| {
+        if *tick < cutoff {
+            removed += 1;
+            false
+        } else {
+            true
+        }
+    });
+    if removed < remove_count {
+        let remaining = remove_count - removed;
+        let mut tied = 0usize;
+        known.retain(|_, (tick, _)| {
+            if *tick == cutoff && tied < remaining {
+                tied += 1;
+                false
+            } else {
+                true
+            }
+        });
+    }
+}
+
+struct InFlightGuard<'a> {
+    reads: &'a Reads,
+    entries: Vec<(InFlightKey, InFlightSender)>,
+    outcome: Result<(), String>,
+}
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        if self.entries.is_empty() {
+            return;
+        }
+        let mut state = self.reads.lock_state();
+        for (key, tx) in self.entries.drain(..) {
+            state.in_flight.remove(&key);
+            let _ = tx.send(Some(self.outcome.clone()));
+        }
+    }
+}
+
+fn extract_cover_file_id(cover_url: &str) -> Option<&str> {
+    let candidate = cover_url.split('?').next()?.rsplit('/').next()?;
+    is_hex_file_id(candidate).then_some(candidate)
+}
+
 fn is_hex_file_id(s: &str) -> bool {
     !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -525,31 +740,61 @@ fn lyrics_endpoint(id: &SpotifyId, cover: Option<&str>) -> String {
     }
 }
 
+#[derive(Deserialize)]
+struct RawLyricsEnvelope {
+    lyrics: Option<RawLyricsBody>,
+}
+
+#[derive(Deserialize)]
+struct RawLyricsBody {
+    #[serde(rename = "syncType")]
+    sync_type: Option<String>,
+    #[serde(default)]
+    lines: Vec<RawLyricsLine>,
+}
+
+#[derive(Deserialize)]
+struct RawLyricsLine {
+    words: Option<String>,
+    #[serde(rename = "startTimeMs")]
+    start_time_ms: Option<StringOrU32>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StringOrU32 {
+    Str(String),
+    Num(u32),
+}
+
+impl StringOrU32 {
+    fn as_u32(&self) -> Option<u32> {
+        match self {
+            Self::Str(text) => text.parse().ok(),
+            Self::Num(value) => Some(*value),
+        }
+    }
+}
+
 fn parse_spotify_lyrics(bytes: &[u8]) -> Option<Lyrics> {
-    let json: serde_json::Value = serde_json::from_slice(bytes).ok()?;
-    let lyrics = json.get("lyrics")?;
-    let synced_flag = lyrics.get("syncType").and_then(|v| v.as_str()) == Some("LINE_SYNCED");
-    let lines: Vec<LyricsLine> = lyrics
-        .get("lines")?
-        .as_array()?
-        .iter()
+    let envelope: RawLyricsEnvelope = serde_json::from_slice(bytes).ok()?;
+    let lyrics = envelope.lyrics?;
+    let synced_flag = lyrics.sync_type.as_deref() == Some("LINE_SYNCED");
+    let mut lines: Vec<LyricsLine> = lyrics
+        .lines
+        .into_iter()
         .filter_map(|line| {
-            let text = line.get("words")?.as_str()?.trim();
+            let text = line.words?.trim().to_owned();
             if text.is_empty() || text == "\u{266a}" {
                 return None;
             }
             let start_time_ms = line
-                .get("startTimeMs")
-                .and_then(|value| {
-                    value
-                        .as_str()
-                        .and_then(|text| text.parse().ok())
-                        .or_else(|| value.as_u64().and_then(|n| u32::try_from(n).ok()))
-                })
+                .start_time_ms
+                .and_then(|value| value.as_u32())
                 .filter(|_| synced_flag);
             Some(LyricsLine {
                 start_time_ms,
-                text: text.to_owned(),
+                text,
             })
         })
         .collect();
@@ -557,7 +802,6 @@ fn parse_spotify_lyrics(bytes: &[u8]) -> Option<Lyrics> {
         return None;
     }
     let synced = synced_flag && lines.iter().all(|line| line.start_time_ms.is_some());
-    let mut lines = lines;
     if synced {
         lines.sort_by_key(|line| line.start_time_ms.unwrap_or(0));
     }
@@ -736,6 +980,49 @@ mod tests {
         assert_eq!(
             sanitize_accept_language(Some("  zh-CN,zh-Hans;q=0.9,zh;q=0.8  ".into())),
             Some("zh-CN,zh-Hans;q=0.9,zh;q=0.8".into())
+        );
+    }
+
+    #[test]
+    fn evicts_only_oldest_known_tracks() {
+        let dummy = |n: u64| Track {
+            uri: format!("spotify:track:{n}"),
+            linked_uri: None,
+            name: format!("Track {n}"),
+            artists: Vec::new(),
+            album: String::new(),
+            album_uri: None,
+            cover_url: None,
+            duration_ms: 0,
+            explicit: false,
+        };
+        let mut known = HashMap::new();
+        for i in 1..=10u64 {
+            known.insert(format!("spotify:track:{i}"), (i, dummy(i)));
+        }
+        evict_oldest_known(&mut known, 6);
+        assert_eq!(known.len(), 6);
+        for i in 1..=4 {
+            assert!(!known.contains_key(&format!("spotify:track:{i}")));
+        }
+        for i in 5..=10 {
+            assert!(known.contains_key(&format!("spotify:track:{i}")));
+        }
+    }
+
+    #[test]
+    fn extracts_hex_cover_file_id_from_cdn_url() {
+        assert_eq!(
+            extract_cover_file_id("https://i.scdn.co/image/ab67616d0000b273deadbeef"),
+            Some("ab67616d0000b273deadbeef")
+        );
+        assert_eq!(
+            extract_cover_file_id("https://i.scdn.co/image/ab12?size=large"),
+            Some("ab12")
+        );
+        assert_eq!(
+            extract_cover_file_id("https://example.com/not-hex-file!"),
+            None
         );
     }
 }

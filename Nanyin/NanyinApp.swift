@@ -12,16 +12,18 @@ private let checksForUpdates = true
 @main
 struct NanyinApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    @State private var app = AppModel()
-    private let updater = SPUStandardUpdaterController(
-        startingUpdater: checksForUpdates && !AppInstance.isSecondary,
-        updaterDelegate: nil,
-        userDriverDelegate: nil)
+    @State private var app: AppModel
+    private let updater: SPUStandardUpdaterController
 
     init() {
-        // Cover art comes from Spotify's image CDN (not the Web API); keep
-        // enough of it that revisiting a page does not download it again.
+        // Configure URLCache.shared before constructing AppModel or Sparkle so
+        // every URLSession captures this 64 MB / 512 MB cache instead of macOS's default.
         URLCache.shared = URLCache(memoryCapacity: 64 << 20, diskCapacity: 512 << 20)
+        _app = State(wrappedValue: AppModel())
+        updater = SPUStandardUpdaterController(
+            startingUpdater: checksForUpdates && !AppInstance.isSecondary,
+            updaterDelegate: nil,
+            userDriverDelegate: nil)
     }
 
     var body: some Scene {

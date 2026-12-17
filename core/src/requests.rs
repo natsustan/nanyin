@@ -3,7 +3,7 @@
 //! `Event::Reply` repeats.
 
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::value::{RawValue, to_raw_value};
 
 use crate::reads::Reads;
 
@@ -47,43 +47,43 @@ pub enum Ask {
 }
 
 impl Ask {
-    pub async fn answer(self, reads: &Reads) -> Result<Value, String> {
+    pub async fn answer(self, reads: &Reads) -> Result<Box<RawValue>, String> {
         let answer = match self {
-            Self::Playlist { id, offset } => serde_json::to_value(
-                reads
+            Self::Playlist { id, offset } => to_raw_value(
+                &reads
                     .playlist(&id, offset)
                     .await
                     .map_err(|e| e.to_string())?,
             ),
             Self::TopTracks { id } => {
-                serde_json::to_value(reads.top_tracks(&id).await.map_err(|e| e.to_string())?)
+                to_raw_value(&reads.top_tracks(&id).await.map_err(|e| e.to_string())?)
             }
             Self::Credits { id } => {
-                serde_json::to_value(reads.credits(&id).await.map_err(|e| e.to_string())?)
+                to_raw_value(&reads.credits(&id).await.map_err(|e| e.to_string())?)
             }
-            Self::Lyrics { id, cover_file_id } => serde_json::to_value(
-                reads
+            Self::Lyrics { id, cover_file_id } => to_raw_value(
+                &reads
                     .lyrics(&id, cover_file_id.as_deref())
                     .await
                     .map_err(|e| e.to_string())?,
             ),
             Self::NewReleases { force } => {
-                serde_json::to_value(reads.new_releases(force).await.map_err(|e| e.to_string())?)
+                to_raw_value(&reads.new_releases(force).await.map_err(|e| e.to_string())?)
             }
-            Self::MadeForYou { timezone, force } => serde_json::to_value(
-                reads
+            Self::MadeForYou { timezone, force } => to_raw_value(
+                &reads
                     .made_for_you(&timezone, force)
                     .await
                     .map_err(|e| e.to_string())?,
             ),
-            Self::ArtistOverview { id } => serde_json::to_value(
-                reads
+            Self::ArtistOverview { id } => to_raw_value(
+                &reads
                     .artist_overview(&id)
                     .await
                     .map_err(|e| e.to_string())?,
             ),
-            Self::RelatedArtists { id } => serde_json::to_value(
-                reads
+            Self::RelatedArtists { id } => to_raw_value(
+                &reads
                     .related_artists(&id)
                     .await
                     .map_err(|e| e.to_string())?,

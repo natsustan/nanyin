@@ -18,7 +18,7 @@ struct MainWindow: View {
                         shellMetrics: shellMetrics
                     ) { savedSidebarWidth = sidebarWidth }
                         .zIndex(1)
-                    RouteView(route: app.navigator.current)
+                    RouteView()
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(Theme.content)
                         .clipped()
@@ -201,9 +201,9 @@ private final class SpaceKeyMonitor {
 
 private struct RouteView: View {
     @Environment(AppModel.self) private var app
-    let route: Route
 
     var body: some View {
+        let route = app.navigator.current
         let content = app.library.content(for: route)
         switch (route, content) {
         case (.queue, _):
@@ -216,6 +216,7 @@ private struct RouteView: View {
             WhatsNewPage(model: model)
         case (.likedSongs, .tracks(let list)?):
             StarredPage(list: list)
+                .id("starred-\(app.library.contentVersion)")
         case (.playlist(let id), .tracks(let list)?):
             PlaylistPage(playlist: app.library.playlist(id), list: list)
                 .id("\(id)-\(app.library.contentVersion)")

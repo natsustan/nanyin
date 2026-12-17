@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import NanyinKit
 import Observation
@@ -33,12 +34,21 @@ enum SidebarItem: Identifiable {
 @MainActor
 @Observable
 final class Library {
-    private(set) var playlists: [Playlist] = []
+    private(set) var playlists: [Playlist] = [] {
+        didSet { playlistsVersion &+= 1 }
+    }
     /// Newest saved first, as Spotify lists them.
-    private(set) var savedAlbums: [SavedAlbum] = []
+    private(set) var savedAlbums: [SavedAlbum] = [] {
+        didSet {
+            albumsVersion &+= 1
+            syncAlbumsPage()
+        }
+    }
     /// Every page has arrived (or loading gave up). Until then each page
     /// replaces the list, so the sidebar cannot remove from it.
     private(set) var albumsLoaded = false
+    private(set) var albumsLoading = false
+    private(set) var albumsError: String?
     /// Contexts played lately, which lead the sidebar.
     let recents: RecentContextsStore
     private(set) var playlistsError: String?
@@ -47,6 +57,7 @@ final class Library {
     private(set) var playlistsLoaded = false
     /// Filled by `prepare` before a route is shown; views only read it.
     @ObservationIgnored private var pages: [Route: PageContent] = [:]
+    @ObservationIgnored private var pageOrder: [Route] = []
     /// Bumped whenever cached pages are invalidated (e.g. metadata language change)
     /// so `RouteView` re-reads `content(for:)` without changing the current route.
     private(set) var contentVersion = 0
@@ -58,6 +69,14 @@ final class Library {
     private let session: PlaybackSession
     private let history: PlayHistoryStore
     private let notices: Notices
+    @ObservationIgnored private let snapshotDirectory: URL?
+    @ObservationIgnored private let snapshotQueue = DispatchQueue(label: "com.cosmoss.nanyin.library-snapshot", qos: .utility)
+    @ObservationIgnored private var playlistsVersion = 0
+    @ObservationIgnored private var albumsVersion = 0
+    @ObservationIgnored private var playlistsFromSnapshot = false
+    @ObservationIgnored private var albumsFromSnapshot = false
+    @ObservationIgnored private var cachedSidebarKey: (playlists: Int, albums: Int, recents: [RecentContextsStore.Entry])?
+    @ObservationIgnored private var cachedSidebarItems: [SidebarItem] = []
     private var username: String?
     /// Bumped at sign-out; a request's answer applies only to the account
     /// that sent it.
@@ -66,13 +85,21 @@ final class Library {
     @ObservationIgnored private var albumsTask: Task<Void, Never>?
     var accountGeneration: Int { account }
 
+    private static let maxCachedPages = 24
+
+    private struct LibrarySnapshot: Codable, Sendable {
+        let playlists: [Playlist]
+        let savedAlbums: [SavedAlbum]
+    }
+
     init(
         api: SpotifyWebAPI,
         stars: Stars,
         session: PlaybackSession,
         history: PlayHistoryStore,
         recents: RecentContextsStore,
-        notices: Notices
+        notices: Notices,
+        bundleID: String? = nil
     ) {
         self.api = api
         self.stars = stars
@@ -80,10 +107,18 @@ final class Library {
         self.history = history
         self.recents = recents
         self.notices = notices
+        if let bundleID {
+            let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                ?? FileManager.default.temporaryDirectory
+            self.snapshotDirectory = base.appending(path: bundleID)
+        } else {
+            self.snapshotDirectory = nil
+        }
     }
 
     func signedIn(as username: String, showing route: Route) {
         self.username = username
+        loadSnapshotAsync(for: username)
         prepare(route)
         startLoadingPlaylists()
         startLoadingAlbums()
@@ -100,11 +135,56 @@ final class Library {
         playlists = []
         savedAlbums = []
         albumsLoaded = false
+        albumsLoading = false
+        albumsError = nil
         albumsBusy = []
         playlistsLoaded = false
+        playlistsFromSnapshot = false
+        albumsFromSnapshot = false
         edit = nil
         pages = [:]
+        pageOrder = []
         knownPlaylists = [:]
+        cachedSidebarKey = nil
+        cachedSidebarItems = []
+    }
+
+    private func snapshotURL(for username: String) -> URL? {
+        guard let snapshotDirectory else { return nil }
+        let digest = SHA256.hash(data: Data(username.utf8)).map { String(format: "%02x", $0) }.joined()
+        return snapshotDirectory.appending(path: "library-snapshot-\(digest).json")
+    }
+
+    private func loadSnapshotAsync(for username: String) {
+        guard let url = snapshotURL(for: username) else { return }
+        let expectedAccount = self.account
+        snapshotQueue.async { [weak self] in
+            guard let data = try? Data(contentsOf: url),
+                  let snapshot = try? JSONDecoder().decode(LibrarySnapshot.self, from: data)
+            else { return }
+            Task { @MainActor [weak self] in
+                guard let self, expectedAccount == self.account else { return }
+                if self.playlists.isEmpty, !self.playlistsLoaded, !snapshot.playlists.isEmpty {
+                    self.playlistsFromSnapshot = true
+                    self.playlists = snapshot.playlists
+                }
+                if self.savedAlbums.isEmpty, !self.albumsLoaded, !snapshot.savedAlbums.isEmpty {
+                    self.albumsFromSnapshot = true
+                    self.savedAlbums = snapshot.savedAlbums
+                }
+            }
+        }
+    }
+
+    private func saveSnapshotAsync() {
+        guard let username, let url = snapshotURL(for: username), let dir = snapshotDirectory else { return }
+        let snapshot = LibrarySnapshot(playlists: playlists, savedAlbums: savedAlbums)
+        snapshotQueue.async {
+            guard let data = try? JSONEncoder().encode(snapshot) else { return }
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try? data.write(to: url, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path(percentEncoded: false))
+        }
     }
 
     private func startLoadingPlaylists() {
@@ -114,7 +194,8 @@ final class Library {
         }
     }
 
-    /// Shows each page of playlists as it arrives.
+    /// Shows each page of playlists as it arrives on first load, or swaps atomically
+    /// when a cached snapshot is already visible to prevent sidebar jitter.
     func loadPlaylists() async {
         let expectedAccount = self.account
         playlistsError = nil
@@ -126,11 +207,18 @@ final class Library {
                 let page = try await api.myPlaylists(offset: offset)
                 guard !Task.isCancelled, expectedAccount == self.account else { return }
                 loaded += page.items
-                playlists = loaded
+                if !playlistsFromSnapshot {
+                    playlists = loaded
+                }
                 offset += page.items.count
                 if page.next == nil || page.items.isEmpty { break }
             } while true
+            if playlistsFromSnapshot {
+                playlistsFromSnapshot = false
+                playlists = loaded
+            }
             playlistsLoaded = true
+            saveSnapshotAsync()
         } catch is CancellationError {
             return
         } catch {
@@ -146,11 +234,14 @@ final class Library {
         }
     }
 
-    /// Saved albums, singles and EPs, shown page by page as they arrive.
-    /// A failure keeps what arrived; the Albums page reports errors.
+    /// Saved albums, singles and EPs, reused by both the sidebar and the Albums page
+    /// so `/me/albums` is never fetched twice.
     private func loadSavedAlbums() async {
         let expectedAccount = self.account
         albumsLoaded = false
+        albumsLoading = true
+        albumsError = nil
+        syncAlbumsPage()
         var loaded: [SavedAlbum] = []
         var offset = 0
         do {
@@ -158,29 +249,67 @@ final class Library {
                 let page = try await api.savedAlbums(offset: offset)
                 guard !Task.isCancelled, expectedAccount == self.account else { return }
                 loaded += page.items
-                savedAlbums = loaded
+                if !albumsFromSnapshot {
+                    savedAlbums = loaded
+                }
                 offset += page.items.count
                 if page.next == nil || page.items.isEmpty { break }
             } while true
+            if albumsFromSnapshot {
+                albumsFromSnapshot = false
+                savedAlbums = loaded
+            }
+            albumsLoading = false
+            albumsLoaded = true
+            syncAlbumsPage()
+            saveSnapshotAsync()
+        } catch is CancellationError {
+            return
         } catch {
             guard !Task.isCancelled, expectedAccount == self.account else { return }
+            albumsLoading = false
+            albumsError = error.localizedDescription
+            albumsLoaded = true
+            syncAlbumsPage()
         }
-        albumsLoaded = true
+    }
+
+    private func syncAlbumsPage() {
+        if case .albums(let pager)? = pages[.albums] {
+            let albums = savedAlbums.map(\.album)
+            let total: Int? = albumsLoading && albums.isEmpty ? nil : albums.count
+            pager.updateExternal(items: albums, total: total, isLoading: albumsLoading, error: albumsError)
+        }
     }
 
     /// Playlists and saved albums in one list: those played lately first,
-    /// then the rest woven together (`LibraryOrder.mix`).
+    /// then the rest woven together (`LibraryOrder.mix`). Cached until any
+    /// underlying list changes.
     var sidebarItems: [SidebarItem] {
+        let currentPlaylists = playlists
+        let currentAlbums = savedAlbums
+        let currentRecents = recents.entries
+        if let key = cachedSidebarKey,
+           key.playlists == playlistsVersion,
+           key.albums == albumsVersion,
+           key.recents == currentRecents
+        {
+            return cachedSidebarItems
+        }
         var byURI: [String: SidebarItem] = [:]
-        for playlist in playlists { byURI[playlist.uri] = .playlist(playlist) }
-        for saved in savedAlbums where byURI[saved.album.uri] == nil {
+        byURI.reserveCapacity(currentPlaylists.count + currentAlbums.count)
+        for playlist in currentPlaylists { byURI[playlist.uri] = .playlist(playlist) }
+        for saved in currentAlbums where byURI[saved.album.uri] == nil {
             byURI[saved.album.uri] = .album(saved.album)
         }
-        return LibraryOrder.mix(
-            playlists: playlists.map(\.uri),
-            albums: savedAlbums.map(\.album.uri),
-            recent: recents.entries.map(\.uri)
+        let mixed = LibraryOrder.mix(
+            playlists: currentPlaylists.map(\.uri),
+            albums: currentAlbums.map(\.album.uri),
+            recent: currentRecents.map(\.uri)
         ).compactMap { byURI[$0] }
+        cachedSidebarKey = (playlistsVersion, albumsVersion, currentRecents)
+        cachedSidebarItems = mixed
+        return mixed
     }
 
     /// Notes a context that started playing, so it moves up the sidebar.
@@ -229,7 +358,7 @@ final class Library {
             do {
                 try await api.remove([album.uri])
                 guard account == self.account else { return }
-                reloadLibraryPage(.albums)
+                saveSnapshotAsync()
             } catch {
                 guard account == self.account else { return }
                 if !isSaved(albumID: album.id) {
@@ -511,8 +640,12 @@ final class Library {
     private static func reindexAfterRemoval(in list: TrackList, removedIDs: [Int]) {
         guard !removedIDs.isEmpty else { return }
         let sortedRemoved = removedIDs.sorted()
+        var shift = 0
+        let count = sortedRemoved.count
         let updated = list.rows.map { row in
-            let shift = sortedRemoved.prefix { $0 < row.id }.count
+            while shift < count && sortedRemoved[shift] < row.id {
+                shift += 1
+            }
             return shift > 0 ? row.withID(row.id - shift) : row
         }
         list.pages.replaceItems(updated)
@@ -615,6 +748,7 @@ final class Library {
     func reloadForLanguageChange(showing route: Route) {
         guard username != nil else { return }
         pages = [:]
+        pageOrder = []
         knownPlaylists = [:]
         contentVersion += 1
         prepare(route)
@@ -630,7 +764,7 @@ final class Library {
     /// currently visible page never goes blank if the user already went back.
     func reloadLibraryPage(_ route: Route) {
         switch pages[route] {
-        case .albums(let pager)?: pager.reload()
+        case .albums?: startLoadingAlbums()
         case .artists(let pager)?: pager.reload()
         default: break
         }
@@ -638,7 +772,11 @@ final class Library {
 
     /// Creates the content for `route` the first time it is shown.
     func prepare(_ route: Route) {
-        guard pages[route] == nil, let username else { return }
+        if pages[route] != nil {
+            touchPage(route)
+            return
+        }
+        guard let username else { return }
         let account = self.account
         let isCurrentAccount: () -> Bool = { [weak self] in self?.account == account }
         let content: PageContent
@@ -666,15 +804,24 @@ final class Library {
                     self?.applySessionMetadata(id: id, page: page)
                 })
         case .album(let id):
+            let knownSaved: Bool? = if albumsLoaded && albumsError == nil {
+                isSaved(albumID: id)
+            } else if isSaved(albumID: id) {
+                true
+            } else {
+                nil
+            }
             content = .album(AlbumDetail(
-                id: id, api: api, notices: notices, isCurrentAccount: isCurrentAccount,
+                id: id, api: api, notices: notices,
+                initialSaved: knownSaved,
+                isCurrentAccount: isCurrentAccount,
                 onSavedChange: { [weak self] album, saved in
                     guard isCurrentAccount() else { return }
                     self?.albumSaveChanged(album, saved: saved)
                 }
             ) { [weak self] in
                 guard let self else { return }
-                reloadLibraryPage(.albums)
+                self.saveSnapshotAsync()
                 // Pages still loading predate the change and would undo it.
                 if !albumsLoaded { startLoadingAlbums() }
             })
@@ -687,11 +834,46 @@ final class Library {
                 guard isCurrentAccount() else { return }
                 self?.remember(playlists)
             })
-        case .albums: content = .albums(.savedAlbums(api: api))
+        case .albums:
+            // Reuse `savedAlbums` already loaded for the sidebar instead of
+            // fetching `/me/albums` a second time.
+            let albums = savedAlbums.map(\.album)
+            let total: Int? = albumsLoading && albums.isEmpty ? nil : albums.count
+            content = .albums(Pager(
+                items: albums,
+                total: total,
+                isLoading: albumsLoading,
+                error: albumsError,
+                onRetry: { [weak self] in self?.startLoadingAlbums() }
+            ))
         case .artists: content = .artists(.followedArtists(api: api))
         case .queue: return
         }
         pages[route] = content
+        touchPage(route)
+        evictOldPages(preserving: route)
+    }
+
+    private func touchPage(_ route: Route) {
+        if let index = pageOrder.firstIndex(of: route) {
+            pageOrder.remove(at: index)
+        }
+        pageOrder.append(route)
+    }
+
+    private func evictOldPages(preserving current: Route) {
+        guard pages.count > Self.maxCachedPages else { return }
+        let pinned: Set<Route> = [.whatsNew, .likedSongs, .albums, .artists, current]
+        var index = 0
+        while pages.count > Self.maxCachedPages && index < pageOrder.count {
+            let candidate = pageOrder[index]
+            if pinned.contains(candidate) {
+                index += 1
+            } else {
+                pageOrder.remove(at: index)
+                pages.removeValue(forKey: candidate)
+            }
+        }
     }
 }
 

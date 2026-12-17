@@ -115,34 +115,14 @@ struct ArtistPage: View {
                     retry: pages.error == nil ? nil : { pages.retry() }
                 )
             } else {
-                // Observe star changes so star icons repaint immediately.
-                let _ = app.stars.version
-                VStack(spacing: 0) {
-                    CompactTrackHeader(showAlbum: showAlbum, showPlays: hasPlays)
-                    ForEach(Array(displayed.enumerated()), id: \.element.id) { index, row in
-                        CompactTrackRow(
-                            rank: index + 1,
-                            row: row,
-                            playCount: detail.playCount(for: row.uri),
-                            showAlbum: showAlbum,
-                            showPlays: hasPlays,
-                            isPlaying: app.player.playingURIs.contains(row.uri),
-                            isPlaybackActive: app.player.isPlaying,
-                            isStarred: app.stars.isStarred(row.uri),
-                            onPlay: { app.player.play(row, in: detail.topTracks) },
-                            onToggleStar: { app.stars.toggle(row.uri) },
-                            onOpen: { app.navigator.go(to: $0) },
-                            menuItems: { trackMenu(for: row) }
-                        )
-                    }
-                }
-                .overlay(Rectangle().strokeBorder(Theme.divider, lineWidth: 1))
+                ArtistPopularRows(
+                    detail: detail,
+                    displayed: displayed,
+                    showAlbum: showAlbum,
+                    hasPlays: hasPlays
+                )
             }
         }
-    }
-
-    private func trackMenu(for row: TrackRow) -> [TrackMenuItem] {
-        app.trackMenu(for: [row]) { app.player.play($0, in: detail.topTracks) }
     }
 
     // MARK: Discography
@@ -251,5 +231,43 @@ struct ArtistPage: View {
             }
         }
         .frame(maxWidth: .infinity, minHeight: minHeight)
+    }
+}
+
+/// Isolated popular-track list so `app.stars.version` and `app.player` updates
+/// never re-evaluate the rest of `ArtistPage` (discography and related grids).
+private struct ArtistPopularRows: View {
+    @Environment(AppModel.self) private var app
+    let detail: ArtistDetail
+    let displayed: [TrackRow]
+    let showAlbum: Bool
+    let hasPlays: Bool
+
+    var body: some View {
+        let _ = app.stars.version
+        let playingURIs = app.player.playingURIs
+        let isPlaying = app.player.isPlaying
+        VStack(spacing: 0) {
+            CompactTrackHeader(showAlbum: showAlbum, showPlays: hasPlays)
+            ForEach(Array(displayed.enumerated()), id: \.element.id) { index, row in
+                CompactTrackRow(
+                    rank: index + 1,
+                    row: row,
+                    playCount: detail.playCount(for: row.uri),
+                    showAlbum: showAlbum,
+                    showPlays: hasPlays,
+                    isPlaying: playingURIs.contains(row.uri),
+                    isPlaybackActive: isPlaying,
+                    isStarred: app.stars.isStarred(row.uri),
+                    onPlay: { app.player.play(row, in: detail.topTracks) },
+                    onToggleStar: { app.stars.toggle(row.uri) },
+                    onOpen: { app.navigator.go(to: $0) },
+                    menuItems: {
+                        app.trackMenu(for: [row]) { app.player.play($0, in: detail.topTracks) }
+                    }
+                )
+            }
+        }
+        .overlay(Rectangle().strokeBorder(Theme.divider, lineWidth: 1))
     }
 }

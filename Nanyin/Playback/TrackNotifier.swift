@@ -1,4 +1,6 @@
 import AppKit
+import ImageIO
+import UniformTypeIdentifiers
 import UserNotifications
 
 /// Posts a notification when a new song starts while Nanyin is in the
@@ -41,9 +43,20 @@ final class TrackNotifier: NSObject {
             content.categoryIdentifier = Self.category
             if let url = track.coverURL,
                let image = await ImageLoader.shared.image(url),
-               let attachment = Self.attachment(image)
+               let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+               let fileURL = await Task.detached(priority: .utility, operation: {
+                   Self.writeAttachmentFile(cgImage)
+               }).value
             {
-                content.attachments = [attachment]
+                guard !Task.isCancelled, !NSApp.isActive else {
+                    try? FileManager.default.removeItem(at: fileURL)
+                    return
+                }
+                if let attachment = try? UNNotificationAttachment(identifier: "cover", url: fileURL) {
+                    content.attachments = [attachment]
+                } else {
+                    try? FileManager.default.removeItem(at: fileURL)
+                }
             }
             // The song changed again, or Nanyin came to the front, meanwhile.
             guard !Task.isCancelled, !NSApp.isActive else { return }
@@ -65,20 +78,19 @@ final class TrackNotifier: NSObject {
         }
     }
 
-    /// The cover as a file: an attachment must be one, which the system
-    /// moves into its own store.
-    private static func attachment(_ image: NSImage) -> UNNotificationAttachment? {
-        guard let tiff = image.tiffRepresentation,
-              let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:])
-        else { return nil }
-        let url = FileManager.default.temporaryDirectory.appending(path: "cover-\(UUID().uuidString).png")
-        do {
-            try png.write(to: url)
-            return try UNNotificationAttachment(identifier: "cover", url: url)
-        } catch {
+    /// Encodes the cover to a temporary JPEG off the main actor; the system
+    /// moves the file into its own store when attaching it.
+    private nonisolated static func writeAttachmentFile(_ cgImage: CGImage) -> URL? {
+        let url = FileManager.default.temporaryDirectory.appending(path: "cover-\(UUID().uuidString).jpg")
+        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else {
+            return nil
+        }
+        CGImageDestinationAddImage(dest, cgImage, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else {
             try? FileManager.default.removeItem(at: url)
             return nil
         }
+        return url
     }
 
     private func respond(to action: String) {

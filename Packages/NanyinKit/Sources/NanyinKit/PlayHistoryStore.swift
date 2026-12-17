@@ -73,38 +73,58 @@ public enum PlayHistoryMerger {
         return out.map(\.play)
     }
 
+    private static let parserLock = NSLock()
+    private nonisolated(unsafe) static let isoWithFractional: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
+    private nonisolated(unsafe) static let isoWithoutFractional: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter
+    }()
+
     public static func formatTimestamp(_ date: Date) -> String {
-        date.ISO8601Format(.iso8601)
+        parserLock.withLock { isoWithoutFractional.string(from: date) }
     }
 
     public static func parseTimestamp(_ text: String) -> TimeInterval? {
-        if let date = try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(text) {
-            return date.timeIntervalSince1970
+        parserLock.withLock {
+            if let date = isoWithFractional.date(from: text) {
+                return date.timeIntervalSince1970
+            }
+            if let date = isoWithoutFractional.date(from: text) {
+                return date.timeIntervalSince1970
+            }
+            return nil
         }
-        if let date = try? Date.ISO8601FormatStyle(includingFractionalSeconds: false).parse(text) {
-            return date.timeIntervalSince1970
-        }
-        return nil
     }
 }
 
 /// Per-account local play history stored as JSON with owner-only permissions.
 @MainActor
 public final class PlayHistoryStore {
-    public static let maxEntries = 500
+    public nonisolated static let maxEntries = 500
 
     public private(set) var plays: [PlayHistory] = []
     private let directory: URL
+    private let asyncIO: Bool
     private var fileURL: URL?
+    private var loadGeneration = 0
+    private var isLoadingAsync = false
+    private var needsSaveAfterLoad = false
+    private let ioQueue = DispatchQueue(label: "com.cosmoss.nanyin.history-io", qos: .utility)
 
-    public init(directory: URL) {
+    public init(directory: URL, asyncIO: Bool = false) {
         self.directory = directory
+        self.asyncIO = asyncIO
     }
 
     public convenience init(bundleID: String) {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
-        self.init(directory: base.appending(path: bundleID))
+        self.init(directory: base.appending(path: bundleID), asyncIO: true)
     }
 
     public static func filename(for accountID: String) -> String {
@@ -113,6 +133,9 @@ public final class PlayHistoryStore {
     }
 
     public func load(for accountID: String) {
+        loadGeneration += 1
+        isLoadingAsync = false
+        needsSaveAfterLoad = false
         let url = directory.appending(path: Self.filename(for: accountID))
         fileURL = url
         guard let data = try? Data(contentsOf: url),
@@ -124,7 +147,45 @@ public final class PlayHistoryStore {
         plays = Array(decoded.prefix(Self.maxEntries))
     }
 
+    /// Loads persisted history off the main actor so app launch never blocks on disk I/O.
+    /// Defers writes triggered while loading until the disk snapshot is merged.
+    public func loadAsync(for accountID: String) {
+        loadGeneration += 1
+        let gen = loadGeneration
+        isLoadingAsync = true
+        needsSaveAfterLoad = false
+        let url = directory.appending(path: Self.filename(for: accountID))
+        fileURL = url
+        plays = []
+        ioQueue.async { [weak self] in
+            let decoded: [PlayHistory]
+            if let data = try? Data(contentsOf: url),
+               let items = try? JSONDecoder().decode([PlayHistory].self, from: data)
+            {
+                decoded = Array(items.prefix(Self.maxEntries))
+            } else {
+                decoded = []
+            }
+            Task { @MainActor [weak self] in
+                guard let self, self.loadGeneration == gen else { return }
+                self.isLoadingAsync = false
+                if self.plays.isEmpty {
+                    self.plays = decoded
+                } else if !decoded.isEmpty {
+                    self.plays = Array((self.plays + decoded).prefix(Self.maxEntries))
+                }
+                if self.needsSaveAfterLoad {
+                    self.needsSaveAfterLoad = false
+                    self.save()
+                }
+            }
+        }
+    }
+
     public func unload() {
+        loadGeneration += 1
+        isLoadingAsync = false
+        needsSaveAfterLoad = false
         fileURL = nil
         plays = []
     }
@@ -139,8 +200,32 @@ public final class PlayHistoryStore {
         save()
     }
 
+    /// Waits for all queued background I/O to complete (used in tests).
+    public func flushIO() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            ioQueue.async { continuation.resume() }
+        }
+    }
+
     private func save() {
-        guard let fileURL, let data = try? JSONEncoder().encode(plays) else { return }
+        guard let fileURL else { return }
+        if isLoadingAsync {
+            needsSaveAfterLoad = true
+            return
+        }
+        let snapshot = plays
+        let dir = directory
+        if asyncIO {
+            ioQueue.async {
+                Self.write(snapshot, to: fileURL, directory: dir)
+            }
+        } else {
+            Self.write(snapshot, to: fileURL, directory: dir)
+        }
+    }
+
+    private nonisolated static func write(_ entries: [PlayHistory], to fileURL: URL, directory: URL) {
+        guard let data = try? JSONEncoder().encode(entries) else { return }
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try? data.write(to: fileURL, options: .atomic)
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path(percentEncoded: false))

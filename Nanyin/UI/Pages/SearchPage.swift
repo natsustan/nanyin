@@ -157,38 +157,13 @@ struct SearchPage: View {
     private var trackSection: some View {
         let list = results.tracks
         let rows = list?.rows ?? []
-        let player = app.player
-        let stars = app.stars
-        let showAlbum = metrics.showAlbum
-        // Observe star changes so star icons repaint at once.
-        let _ = stars.version
         return VStack(alignment: .leading, spacing: 10) {
             sectionHeading(.tracks, hasMore: rows.count > Self.overviewTracks)
-            VStack(spacing: 0) {
-                CompactTrackHeader(showArtist: true, showAlbum: showAlbum)
-                ForEach(Array(rows.prefix(Self.overviewTracks).enumerated()), id: \.element.id) { index, row in
-                    CompactTrackRow(
-                        rank: index + 1,
-                        row: row,
-                        showArtist: true,
-                        showAlbum: showAlbum,
-                        isPlaying: player.playingURIs.contains(row.uri),
-                        isPlaybackActive: player.isPlaying,
-                        isStarred: stars.isStarred(row.uri),
-                        onPlay: { play(row) },
-                        onToggleStar: { stars.toggle(row.uri) },
-                        onOpen: { app.navigator.go(to: $0) },
-                        menuItems: { app.trackMenu(for: [row], play: play) }
-                    )
-                }
-            }
-            .overlay(Rectangle().strokeBorder(Theme.divider, lineWidth: 1))
-        }
-    }
-
-    private func play(_ row: TrackRow) {
-        if let list = results.tracks {
-            app.player.play(row, in: list)
+            SearchOverviewTracks(
+                list: list,
+                rows: Array(rows.prefix(Self.overviewTracks)),
+                showAlbum: metrics.showAlbum
+            )
         }
     }
 
@@ -229,5 +204,47 @@ struct SearchPage: View {
 
     private func albumSubtitle(_ album: AlbumSummary) -> String {
         [album.artists.names, album.releaseYear ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+}
+
+/// Isolated search-overview tracks so star/playback state updates never
+/// invalidate the surrounding artist/album/playlist grids.
+private struct SearchOverviewTracks: View {
+    @Environment(AppModel.self) private var app
+    let list: TrackList?
+    let rows: [TrackRow]
+    let showAlbum: Bool
+
+    var body: some View {
+        let player = app.player
+        let stars = app.stars
+        let _ = stars.version
+        let playingURIs = player.playingURIs
+        let isPlaying = player.isPlaying
+        VStack(spacing: 0) {
+            CompactTrackHeader(showArtist: true, showAlbum: showAlbum)
+            ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                CompactTrackRow(
+                    rank: index + 1,
+                    row: row,
+                    showArtist: true,
+                    showAlbum: showAlbum,
+                    isPlaying: playingURIs.contains(row.uri),
+                    isPlaybackActive: isPlaying,
+                    isStarred: stars.isStarred(row.uri),
+                    onPlay: { play(row) },
+                    onToggleStar: { stars.toggle(row.uri) },
+                    onOpen: { app.navigator.go(to: $0) },
+                    menuItems: { app.trackMenu(for: [row], play: play) }
+                )
+            }
+        }
+        .overlay(Rectangle().strokeBorder(Theme.divider, lineWidth: 1))
+    }
+
+    private func play(_ row: TrackRow) {
+        if let list {
+            app.player.play(row, in: list)
+        }
     }
 }

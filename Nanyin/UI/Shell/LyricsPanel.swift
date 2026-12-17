@@ -110,13 +110,15 @@ private struct SyncedLyricsScroll: View {
 
     var body: some View {
         let position = app.player.position
-        TimelineView(LyricsSchedule(position: position)) { context in
+        let lineStarts = lyrics.lines.compactMap(\.startTimeMs)
+        TimelineView(LyricsSchedule(position: position, lineStartsMs: lineStarts)) { context in
             let currentMs = position.current(at: context.date)
             let active = lyrics.activeLineIndex(at: currentMs)
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
-                        ForEach(Array(lyrics.lines.enumerated()), id: \.offset) { index, line in
+                        ForEach(lyrics.lines.indices, id: \.self) { index in
+                            let line = lyrics.lines[index]
                             let isActive = active == index
                             let isPast = active.map { index < $0 } ?? false
                             Button {
@@ -153,20 +155,28 @@ private struct SyncedLyricsScroll: View {
     }
 }
 
-/// Ticks at 4 Hz while advancing, and stops completely while playback is paused.
+/// Wakes only at each upcoming lyric line boundary while advancing, and stops
+/// completely while playback is paused.
 private struct LyricsSchedule: TimelineSchedule {
     let position: Player.Position
+    let lineStartsMs: [Int]
 
-    func entries(from start: Date, mode: TimelineScheduleMode) -> AnyIterator<Date> {
-        guard position.advancing else {
-            var once = true
-            return AnyIterator { defer { once = false }; return once ? start : nil }
+    func entries(from start: Date, mode: TimelineScheduleMode) -> [Date] {
+        guard position.advancing else { return [start] }
+        let currentMs = position.current(at: start)
+        var dates: [Date] = [start]
+        dates.reserveCapacity(lineStartsMs.count + 1)
+        var lastDate = start
+        for lineMs in lineStartsMs where lineMs > currentMs {
+            // +25 ms buffer (> 1.5 frames at 60 Hz) guarantees
+            // `position.current(at: target) >= lineMs` despite display jitter.
+            let target = position.at.addingTimeInterval(Double(lineMs - position.ms + 25) / 1000.0)
+            if target > lastDate {
+                dates.append(target)
+                lastDate = target
+            }
         }
-        var current = start
-        return AnyIterator {
-            defer { current = current.addingTimeInterval(0.25) }
-            return current
-        }
+        return dates
     }
 }
 
