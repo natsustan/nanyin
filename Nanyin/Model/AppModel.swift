@@ -85,7 +85,7 @@ final class AppModel {
         history = PlayHistoryStore(bundleID: bundleID)
         recents = RecentContextsStore(bundleID: bundleID)
         library = Library(
-            api: account.api, stars: stars, session: session, history: history, recents: recents, notices: notices)
+            api: account.api, stars: stars, session: session, history: history, recents: recents, notices: notices, bundleID: bundleID)
         nowPlaying = secondaryInstance ? nil : NowPlayingBridge(player: player)
         let notifier = secondaryInstance ? nil : TrackNotifier(player: player, settings: settings)
         self.notifier = notifier
@@ -135,8 +135,8 @@ final class AppModel {
         }
         account.onSignedIn = { [weak self] profile in
             guard let self else { return }
-            history.load(for: profile.id)
-            recents.load(for: profile.id)
+            history.loadAsync(for: profile.id)
+            recents.loadAsync(for: profile.id)
             session.start(for: profile.id)
             showPlaybackOnboarding = profile.isPremium && !session.hasStoredCredentials
             library.signedIn(as: profile.id, showing: navigator.current)

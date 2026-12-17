@@ -152,8 +152,9 @@ final class Pager<Item: Sendable, Cursor: Sendable> {
         Snapshot(items: items, generation: generation, pagesLoaded: pagesLoaded)
     }
 
-    func replaceItems(_ updated: [Item]) {
+    func replaceItems(_ updated: [Item], updateTotal: Bool = false) {
         items = updated
+        if updateTotal { total = updated.count }
         revision += 1
     }
 

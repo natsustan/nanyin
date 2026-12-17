@@ -53,9 +53,11 @@ public actor SpotifyWebAPI {
     private let transport: HTTPTransport
     private let cooldownStore: any CooldownStore
     private let maxConcurrent: Int
+    private let decoder = JSONDecoder()
+    private let encoder = JSONEncoder()
     private var acceptLanguage: String
     private var inFlight = 0
-    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var waiting: [(id: UUID, continuation: CheckedContinuation<Void, any Error>)] = []
     private var cooldownUntil: Date?
 
     public init(
@@ -105,7 +107,7 @@ public actor SpotifyWebAPI {
     ) async throws -> T {
         let data = try await send("GET", path, query: query, body: nil)
         do {
-            return try JSONDecoder().decode(T.self, from: data)
+            return try decoder.decode(T.self, from: data)
         } catch {
             throw WebAPIError.decoding("\(path): \(error)")
         }
@@ -121,11 +123,11 @@ public actor SpotifyWebAPI {
         var request = URLRequest(url: Self.url(path, query: query), timeoutInterval: 20)
         request.httpMethod = method
         if let body {
-            request.httpBody = try JSONEncoder().encode(body)
+            request.httpBody = try encoder.encode(body)
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
         if let cooldown { throw WebAPIError.rateLimited(until: cooldown) }
-        await enterSlot()
+        try await enterSlot()
         defer { leaveSlot() }
         if let cooldown { throw WebAPIError.rateLimited(until: cooldown) }
 
@@ -151,19 +153,43 @@ public actor SpotifyWebAPI {
     }
 
     /// At most `maxConcurrent` requests in flight, first come first served.
-    private func enterSlot() async {
+    /// Cancelled tasks leave the queue at once instead of blocking active callers.
+    private func enterSlot() async throws {
+        try Task.checkCancellation()
         if inFlight < maxConcurrent {
             inFlight += 1
             return
         }
-        await withCheckedContinuation { waiting.append($0) }
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                if inFlight < maxConcurrent {
+                    inFlight += 1
+                    continuation.resume()
+                    return
+                }
+                waiting.append((id, continuation))
+            }
+        } onCancel: {
+            Task { await self.cancelWaiter(id: id) }
+        }
+    }
+
+    private func cancelWaiter(id: UUID) {
+        guard let index = waiting.firstIndex(where: { $0.id == id }) else { return }
+        let waiter = waiting.remove(at: index)
+        waiter.continuation.resume(throwing: CancellationError())
     }
 
     private func leaveSlot() {
         if waiting.isEmpty {
             inFlight -= 1
         } else {
-            waiting.removeFirst().resume()
+            waiting.removeFirst().continuation.resume()
         }
     }
 

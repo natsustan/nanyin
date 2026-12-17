@@ -10,7 +10,7 @@ import Observation
 @MainActor
 @Observable
 public final class RecentContextsStore {
-    public static let maxEntries = 100
+    public nonisolated static let maxEntries = 100
 
     public struct Entry: Codable, Sendable, Hashable {
         public let uri: String
@@ -21,16 +21,20 @@ public final class RecentContextsStore {
     /// Newest first, one entry per context.
     public private(set) var entries: [Entry] = []
     @ObservationIgnored private let directory: URL
+    @ObservationIgnored private let asyncIO: Bool
     @ObservationIgnored private var fileURL: URL?
+    @ObservationIgnored private var loadGeneration = 0
+    @ObservationIgnored private let ioQueue = DispatchQueue(label: "com.cosmoss.nanyin.recents-io", qos: .utility)
 
-    public init(directory: URL) {
+    public init(directory: URL, asyncIO: Bool = false) {
         self.directory = directory
+        self.asyncIO = asyncIO
     }
 
     public convenience init(bundleID: String) {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
-        self.init(directory: base.appending(path: bundleID))
+        self.init(directory: base.appending(path: bundleID), asyncIO: true)
     }
 
     public static func filename(for accountID: String) -> String {
@@ -39,6 +43,7 @@ public final class RecentContextsStore {
     }
 
     public func load(for accountID: String) {
+        loadGeneration += 1
         let url = directory.appending(path: Self.filename(for: accountID))
         fileURL = url
         guard let data = try? Data(contentsOf: url),
@@ -50,7 +55,35 @@ public final class RecentContextsStore {
         entries = Self.normalized(decoded)
     }
 
+    /// Loads persisted recent contexts off the main actor and merges with any
+    /// entries recorded before the disk read finishes.
+    public func loadAsync(for accountID: String) {
+        loadGeneration += 1
+        let gen = loadGeneration
+        let url = directory.appending(path: Self.filename(for: accountID))
+        fileURL = url
+        entries = []
+        ioQueue.async { [weak self] in
+            let decoded: [Entry]
+            if let data = try? Data(contentsOf: url),
+               let items = try? JSONDecoder().decode([Entry].self, from: data)
+            {
+                decoded = Self.normalized(items)
+            } else {
+                decoded = []
+            }
+            Task { @MainActor [weak self] in
+                guard let self, self.loadGeneration == gen else { return }
+                let merged = self.entries.isEmpty ? decoded : Self.normalized(self.entries + decoded)
+                if merged != self.entries {
+                    self.entries = merged
+                }
+            }
+        }
+    }
+
     public func unload() {
+        loadGeneration += 1
         fileURL = nil
         entries = []
     }
@@ -85,7 +118,7 @@ public final class RecentContextsStore {
     }
 
     /// Each context once, at its latest play, newest first.
-    private static func normalized(_ entries: [Entry]) -> [Entry] {
+    private nonisolated static func normalized(_ entries: [Entry]) -> [Entry] {
         var latest: [String: TimeInterval] = [:]
         for entry in entries where entry.playedAt > latest[entry.uri] ?? -.infinity {
             latest[entry.uri] = entry.playedAt
@@ -98,7 +131,20 @@ public final class RecentContextsStore {
     }
 
     private func save() {
-        guard let fileURL, let data = try? JSONEncoder().encode(entries) else { return }
+        guard let fileURL else { return }
+        let snapshot = entries
+        let dir = directory
+        if asyncIO {
+            ioQueue.async {
+                Self.write(snapshot, to: fileURL, directory: dir)
+            }
+        } else {
+            Self.write(snapshot, to: fileURL, directory: dir)
+        }
+    }
+
+    private nonisolated static func write(_ entries: [Entry], to fileURL: URL, directory: URL) {
+        guard let data = try? JSONEncoder().encode(entries) else { return }
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try? data.write(to: fileURL, options: .atomic)
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path(percentEncoded: false))
