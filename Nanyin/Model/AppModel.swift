@@ -30,6 +30,7 @@ final class AppModel {
     /// saved playback credential yet; cleared once playback connects or is skipped.
     private var showPlaybackOnboarding = false
     private let nowPlaying: NowPlayingBridge?
+    private let notifier: TrackNotifier?
     @ObservationIgnored private var linkLookupTask: Task<Void, Never>?
     @ObservationIgnored private var languageChangeTask: Task<Void, Never>?
 
@@ -82,6 +83,9 @@ final class AppModel {
         library = Library(
             api: account.api, stars: stars, session: session, history: history, recents: recents, notices: notices)
         nowPlaying = secondaryInstance ? nil : NowPlayingBridge(player: player)
+        let notifier = secondaryInstance ? nil : TrackNotifier(player: player, settings: settings)
+        self.notifier = notifier
+        player.onTrackStarted = { track in notifier?.trackStarted(track) }
         navigator.willShow = { [library] route in library.prepare(route) }
         proxy.onPlaybackProxyChanged = { [session] url in session.updateProxy(url) }
         settings.onPlaybackConfigChanged = { [session] in session.applyPlaybackSettings() }

@@ -35,6 +35,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Brings the main window forward, out of the Dock if minimized.
+    /// Returns false when it is not there to show (SwiftUI reopens it).
+    @discardableResult
+    static func showMainWindow() -> Bool {
+        let target = NSApp.windows.first { $0.frameAutosaveName == "Main" }
+            ?? NSApp.windows.first { $0.canBecomeMain }
+        guard let target else { return false }
+        NSApp.activate()
+        target.deminiaturize(nil)
+        target.makeKeyAndOrderFront(nil)
+        return true
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard !AppInstance.isSecondary else { return }
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
@@ -47,15 +60,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag {
-            let target = sender.windows.first { $0.frameAutosaveName == "Main" }
-                ?? sender.windows.first { $0.canBecomeMain }
-            if let target {
-                target.deminiaturize(nil)
-                target.makeKeyAndOrderFront(nil)
-                return false
-            }
-        }
+        if !flag, Self.showMainWindow() { return false }
         return true
     }
 

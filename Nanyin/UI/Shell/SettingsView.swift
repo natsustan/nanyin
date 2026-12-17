@@ -1,13 +1,15 @@
 import NanyinKit
 import SwiftUI
 
-/// Standard macOS Settings window (`⌘,`) for playback quality and output,
-/// Connect device name, network proxy, cache management, and diagnostics.
+/// Standard macOS Settings window (`⌘,`) for notifications, playback
+/// quality and output, Connect device name, network proxy, cache management,
+/// and diagnostics.
 struct SettingsView: View {
     @Environment(AppModel.self) private var app
-    @State private var selectedTab: Tab = .playback
+    @State private var selectedTab: Tab = .general
 
     enum Tab: String, CaseIterable, Identifiable {
+        case general = "General"
         case playback = "Playback"
         case network = "Network"
         case storage = "Storage & Logs"
@@ -16,6 +18,7 @@ struct SettingsView: View {
 
         var icon: String {
             switch self {
+            case .general: "gearshape"
             case .playback: "speaker.wave.2"
             case .network: "network"
             case .storage: "internaldrive"
@@ -29,6 +32,7 @@ struct SettingsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     switch selectedTab {
+                    case .general: generalPane
                     case .playback: playbackPane
                     case .network: networkPane
                     case .storage: storagePane
@@ -69,6 +73,23 @@ struct SettingsView: View {
         .padding(.vertical, 10)
         .background(Theme.graphite)
         .hairline(.bottom, Theme.graphiteEdge)
+    }
+
+    // MARK: - General
+
+    private var generalPane: some View {
+        @Bindable var settings = app.settings
+        return VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle(isOn: $settings.notifiesTrackChanges) {
+                    Text("Show a notification when a song starts")
+                        .font(AquaFont.bold(12))
+                        .foregroundStyle(Theme.text)
+                }
+                .toggleStyle(.checkbox)
+                sectionNote("Only while Nanyin is in the background. macOS asks for permission the first time; change it later in System Settings → Notifications.")
+            }
+        }
     }
 
     // MARK: - Playback
