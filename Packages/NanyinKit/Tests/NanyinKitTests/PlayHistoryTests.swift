@@ -109,4 +109,39 @@ struct PlayHistoryTests {
         store.load(for: "alice_bob")
         #expect(store.plays.map(\.track.uri) == ["spotify:track:b"])
     }
+
+    @Test @MainActor func loadAsyncPreservesDiskHistoryWhenRecordingDuringLoad() async {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "nanyin-history-async-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let seed = PlayHistoryStore(directory: dir)
+        seed.load(for: "alice")
+        let base = Date(timeIntervalSince1970: 1_795_000_000)
+        seed.record(Track(name: "Old 1", uri: "spotify:track:old1", duration_ms: 180_000, artists: []), at: base)
+        seed.record(Track(name: "Old 2", uri: "spotify:track:old2", duration_ms: 180_000, artists: []), at: base.addingTimeInterval(60))
+
+        let asyncStore = PlayHistoryStore(directory: dir, asyncIO: true)
+        asyncStore.loadAsync(for: "alice")
+        // Record before the background disk read delivers back to MainActor.
+        asyncStore.record(Track(name: "New", uri: "spotify:track:new", duration_ms: 180_000, artists: []), at: base.addingTimeInterval(120))
+        await asyncStore.flushIO()
+        // Allow the MainActor merge task to run and enqueue the deferred save.
+        try? await Task.sleep(for: .milliseconds(30))
+        await asyncStore.flushIO()
+
+        #expect(asyncStore.plays.map(\.track.uri) == [
+            "spotify:track:new",
+            "spotify:track:old2",
+            "spotify:track:old1",
+        ])
+
+        let verified = PlayHistoryStore(directory: dir)
+        verified.load(for: "alice")
+        #expect(verified.plays.map(\.track.uri) == [
+            "spotify:track:new",
+            "spotify:track:old2",
+            "spotify:track:old1",
+        ])
+    }
 }

@@ -143,6 +143,11 @@ struct KeptPlaylist {
     fetched_at: Instant,
 }
 
+type InFlightKey = (u64, String);
+type InFlightOutcome = Option<Result<(), String>>;
+type InFlightReceiver = tokio::sync::watch::Receiver<InFlightOutcome>;
+type InFlightSender = tokio::sync::watch::Sender<InFlightOutcome>;
+
 #[derive(Default)]
 struct CacheState {
     accept_language: Option<String>,
@@ -152,8 +157,11 @@ struct CacheState {
     lists: VecDeque<(String, Arc<KeptPlaylist>)>,
     /// URI -> (last-access tick, track).
     known: HashMap<String, (u64, Track)>,
-    /// In-flight `/extended-metadata` lookups by URI, coalescing concurrent callers.
-    in_flight: HashMap<String, tokio::sync::watch::Receiver<bool>>,
+    /// In-flight `/extended-metadata` lookups keyed by `(generation, uri)`,
+    /// coalescing concurrent callers without leaking across language changes.
+    /// Value is `None` while pending, `Some(Ok(()))` on success, or
+    /// `Some(Err(message))` if the leader failed or was cancelled.
+    in_flight: HashMap<InFlightKey, InFlightReceiver>,
     /// Artist id -> (fetched_at, top tracks).
     top_tracks: HashMap<String, (Instant, Vec<Track>)>,
 }
@@ -197,6 +205,7 @@ impl Reads {
             state.known.clear();
             state.lists.clear();
             state.top_tracks.clear();
+            state.in_flight.clear();
         }
         self.pathfinder.set_accept_language(sanitized);
     }
@@ -374,33 +383,39 @@ impl Reads {
     /// URI coalesce, and remaining URIs go in batched requests (≤ 50 each).
     pub async fn tracks(&self, uris: &[SpotifyUri]) -> Result<Vec<Option<Track>>, Error> {
         let keys: Vec<String> = uris.iter().map(SpotifyUri::to_uri).collect();
-        let (lang_gen, headers, to_fetch, waits, guard) = {
+        let (lang_gen, headers, to_fetch, waits, mut guard) = {
             let mut state = self.lock_state();
+            let lang_gen = state.generation;
             let mut seen = HashSet::new();
             let mut to_fetch = Vec::new();
             let mut waits = Vec::new();
             let mut senders = Vec::new();
             for key in &keys {
-                if state.known.contains_key(key) || !seen.insert(key.as_str()) {
+                if !key.starts_with("spotify:track:")
+                    || state.known.contains_key(key)
+                    || !seen.insert(key.as_str())
+                {
                     continue;
                 }
-                if let Some(rx) = state.in_flight.get(key) {
-                    waits.push(rx.clone());
+                let flight_key = (lang_gen, key.clone());
+                if let Some(rx) = state.in_flight.get(&flight_key) {
+                    waits.push((key.clone(), rx.clone()));
                 } else {
-                    let (tx, rx) = tokio::sync::watch::channel(false);
-                    state.in_flight.insert(key.clone(), rx);
+                    let (tx, rx) = tokio::sync::watch::channel(None);
+                    state.in_flight.insert(flight_key.clone(), rx);
                     to_fetch.push(key.clone());
-                    senders.push((key.clone(), tx));
+                    senders.push((flight_key, tx));
                 }
             }
             (
-                state.generation,
+                lang_gen,
                 headers_for(state.accept_language.as_deref()),
                 to_fetch,
                 waits,
                 InFlightGuard {
                     reads: self,
                     entries: senders,
+                    outcome: Err("lookup cancelled".into()),
                 },
             )
         };
@@ -409,8 +424,13 @@ impl Reads {
         if !to_fetch.is_empty() {
             let mut found = HashMap::new();
             for chunk in to_fetch.chunks(PAGE) {
-                let batch = self.look_up(chunk, headers.clone()).await?;
-                found.extend(batch);
+                match self.look_up(chunk, headers.clone()).await {
+                    Ok(batch) => found.extend(batch),
+                    Err(error) => {
+                        guard.outcome = Err(error.to_string());
+                        return Err(error);
+                    }
+                }
             }
             let mut state = self.lock_state();
             if !found.is_empty() && state.generation == lang_gen {
@@ -425,11 +445,39 @@ impl Reads {
                 fetched_fallback = Some(found);
             }
             drop(state);
+            guard.outcome = Ok(());
         }
         drop(guard);
 
-        for mut rx in waits {
-            let _ = rx.wait_for(|done| *done).await;
+        let mut retry_uris = Vec::new();
+        for (uri, mut rx) in waits {
+            let outcome = rx.wait_for(|done| done.is_some()).await.ok().and_then(|v| v.clone());
+            if !matches!(outcome, Some(Ok(()))) {
+                retry_uris.push(uri);
+            }
+        }
+        if !retry_uris.is_empty() {
+            // Leader failed or was cancelled: retry once directly so waiters never
+            // silently drop tracks or cache empty top_tracks.
+            let retry_headers = self.language_headers();
+            let mut retried = HashMap::new();
+            for chunk in retry_uris.chunks(PAGE) {
+                retried.extend(self.look_up(chunk, retry_headers.clone()).await?);
+            }
+            let mut state = self.lock_state();
+            if !retried.is_empty() && state.generation == lang_gen {
+                if state.known.len() + retried.len() > REMEMBERED {
+                    evict_oldest_known(&mut state.known, REMEMBERED_AFTER_EVICT);
+                }
+                for (uri, track) in retried {
+                    let tick = next_tick(&mut state.tick);
+                    state.known.insert(uri, (tick, track));
+                }
+            } else if !retried.is_empty() {
+                fetched_fallback
+                    .get_or_insert_with(HashMap::new)
+                    .extend(retried);
+            }
         }
 
         let mut state = self.lock_state();
@@ -632,18 +680,31 @@ fn evict_oldest_known(known: &mut HashMap<String, (u64, Track)>, target: usize) 
     let (_, &mut cutoff, _) = ticks.select_nth_unstable(remove_count - 1);
     let mut removed = 0usize;
     known.retain(|_, (tick, _)| {
-        if *tick <= cutoff && removed < remove_count {
+        if *tick < cutoff {
             removed += 1;
             false
         } else {
             true
         }
     });
+    if removed < remove_count {
+        let remaining = remove_count - removed;
+        let mut tied = 0usize;
+        known.retain(|_, (tick, _)| {
+            if *tick == cutoff && tied < remaining {
+                tied += 1;
+                false
+            } else {
+                true
+            }
+        });
+    }
 }
 
 struct InFlightGuard<'a> {
     reads: &'a Reads,
-    entries: Vec<(String, tokio::sync::watch::Sender<bool>)>,
+    entries: Vec<(InFlightKey, InFlightSender)>,
+    outcome: Result<(), String>,
 }
 
 impl Drop for InFlightGuard<'_> {
@@ -652,9 +713,9 @@ impl Drop for InFlightGuard<'_> {
             return;
         }
         let mut state = self.reads.lock_state();
-        for (uri, tx) in self.entries.drain(..) {
-            state.in_flight.remove(&uri);
-            let _ = tx.send(true);
+        for (key, tx) in self.entries.drain(..) {
+            state.in_flight.remove(&key);
+            let _ = tx.send(Some(self.outcome.clone()));
         }
     }
 }

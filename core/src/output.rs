@@ -128,14 +128,13 @@ impl Sink for OutputSink {
         Ok(())
     }
 
-    /// Pauses and drops buffered audio immediately so pause/stop never lags
-    /// or blocks the player thread. Never fails: librespot's player exits
-    /// the process when stopping does.
+    /// Pauses immediately without blocking on the audio device (which can
+    /// hang forever if a Bluetooth/USB output disappears). Never fails:
+    /// librespot's player exits the process when stopping does.
     fn stop(&mut self) -> SinkResult<()> {
         self.running = false;
         if let Some(open) = &self.open {
             open.sink.pause();
-            open.sink.clear();
         }
         Ok(())
     }

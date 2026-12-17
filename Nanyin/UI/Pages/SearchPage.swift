@@ -223,8 +223,7 @@ private struct SearchOverviewTracks: View {
         let isPlaying = player.isPlaying
         VStack(spacing: 0) {
             CompactTrackHeader(showArtist: true, showAlbum: showAlbum)
-            ForEach(rows.indices, id: \.self) { index in
-                let row = rows[index]
+            ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                 CompactTrackRow(
                     rank: index + 1,
                     row: row,

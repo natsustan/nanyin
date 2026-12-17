@@ -112,6 +112,8 @@ public final class PlayHistoryStore {
     private let asyncIO: Bool
     private var fileURL: URL?
     private var loadGeneration = 0
+    private var isLoadingAsync = false
+    private var needsSaveAfterLoad = false
     private let ioQueue = DispatchQueue(label: "com.cosmoss.nanyin.history-io", qos: .utility)
 
     public init(directory: URL, asyncIO: Bool = false) {
@@ -132,6 +134,8 @@ public final class PlayHistoryStore {
 
     public func load(for accountID: String) {
         loadGeneration += 1
+        isLoadingAsync = false
+        needsSaveAfterLoad = false
         let url = directory.appending(path: Self.filename(for: accountID))
         fileURL = url
         guard let data = try? Data(contentsOf: url),
@@ -144,9 +148,12 @@ public final class PlayHistoryStore {
     }
 
     /// Loads persisted history off the main actor so app launch never blocks on disk I/O.
+    /// Defers writes triggered while loading until the disk snapshot is merged.
     public func loadAsync(for accountID: String) {
         loadGeneration += 1
         let gen = loadGeneration
+        isLoadingAsync = true
+        needsSaveAfterLoad = false
         let url = directory.appending(path: Self.filename(for: accountID))
         fileURL = url
         plays = []
@@ -161,10 +168,15 @@ public final class PlayHistoryStore {
             }
             Task { @MainActor [weak self] in
                 guard let self, self.loadGeneration == gen else { return }
+                self.isLoadingAsync = false
                 if self.plays.isEmpty {
                     self.plays = decoded
                 } else if !decoded.isEmpty {
                     self.plays = Array((self.plays + decoded).prefix(Self.maxEntries))
+                }
+                if self.needsSaveAfterLoad {
+                    self.needsSaveAfterLoad = false
+                    self.save()
                 }
             }
         }
@@ -172,6 +184,8 @@ public final class PlayHistoryStore {
 
     public func unload() {
         loadGeneration += 1
+        isLoadingAsync = false
+        needsSaveAfterLoad = false
         fileURL = nil
         plays = []
     }
@@ -186,8 +200,19 @@ public final class PlayHistoryStore {
         save()
     }
 
+    /// Waits for all queued background I/O to complete (used in tests).
+    public func flushIO() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            ioQueue.async { continuation.resume() }
+        }
+    }
+
     private func save() {
         guard let fileURL else { return }
+        if isLoadingAsync {
+            needsSaveAfterLoad = true
+            return
+        }
         let snapshot = plays
         let dir = directory
         if asyncIO {

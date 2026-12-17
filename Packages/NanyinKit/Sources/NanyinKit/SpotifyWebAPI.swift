@@ -129,6 +129,7 @@ public actor SpotifyWebAPI {
         if let cooldown { throw WebAPIError.rateLimited(until: cooldown) }
         try await enterSlot()
         defer { leaveSlot() }
+        try Task.checkCancellation()
         if let cooldown { throw WebAPIError.rateLimited(until: cooldown) }
 
         var token = try await accessToken()

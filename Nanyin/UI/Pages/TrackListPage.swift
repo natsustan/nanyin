@@ -19,14 +19,65 @@ struct FilterableTrackList<ExtraControls: View>: View {
     @State private var reachedFilteredEnd = false
     @State private var sort: PlaylistSort = .custom
     @State private var sortAscending = true
-    @State private var cachedCustomRows: [TrackRow] = []
-    @State private var customRevision = 0
+    @State private var displayCache = DisplayCache()
 
-    private struct DisplayKey: Equatable {
-        let revision: Int
-        let filter: String
-        let sort: PlaylistSort
-        let ascending: Bool
+    /// Synchronous, non-observable cache so filter/sort changes compute in the
+    /// exact same render pass (no 1-frame empty state, no spurious `loadNext()`,
+    /// and no `NSTableView` teardown/recreate).
+    @MainActor
+    private final class DisplayCache {
+        struct Key: Equatable {
+            let source: ObjectIdentifier
+            let revision: Int
+            let filter: String
+            let sort: PlaylistSort
+            let ascending: Bool
+        }
+
+        private var key: Key?
+        private var rows: [TrackRow] = []
+        private var customRevision = 0
+
+        func resolve(
+            pages: Pager<TrackRow, Int>,
+            filter: String,
+            sort: PlaylistSort,
+            ascending: Bool
+        ) -> (rows: [TrackRow], revision: TrackTable.DataRevision) {
+            let source = ObjectIdentifier(pages)
+            let isCustom = !filter.isEmpty || sort != .custom
+            guard isCustom else {
+                return (
+                    pages.items,
+                    TrackTable.DataRevision(source: source, revision: pages.revision, custom: false)
+                )
+            }
+            let nextKey = Key(
+                source: source,
+                revision: pages.revision,
+                filter: filter,
+                sort: sort,
+                ascending: ascending
+            )
+            if key != nextKey {
+                let filtered: [TrackRow] = if filter.isEmpty {
+                    pages.items
+                } else {
+                    pages.items.filter { row in
+                        row.name.localizedStandardContains(filter)
+                            || row.artistNames.localizedStandardContains(filter)
+                            || row.album.localizedStandardContains(filter)
+                    }
+                }
+                rows = sort.ordered(filtered, ascending: ascending)
+                key = nextKey
+                customRevision &+= 1
+            }
+            return (
+                rows,
+                TrackTable.DataRevision(source: source, revision: customRevision, custom: true)
+            )
+        }
     }
 
     /// Caps automatic page fetches per filter session so a non-matching query
@@ -35,18 +86,14 @@ struct FilterableTrackList<ExtraControls: View>: View {
 
     var body: some View {
         let pages = list.pages
-        let displayKey = DisplayKey(
-            revision: pages.revision,
+        let resolved = displayCache.resolve(
+            pages: pages,
             filter: activeFilter,
             sort: sort,
             ascending: sortAscending
         )
-        let displayed = isCustomView ? cachedCustomRows : pages.items
-        let displayedRevision = TrackTable.DataRevision(
-            source: ObjectIdentifier(pages),
-            revision: isCustomView ? customRevision : pages.revision,
-            custom: isCustomView
-        )
+        let displayed = resolved.rows
+        let displayedRevision = resolved.revision
         let canAutoFetchMore = !activeFilter.isEmpty && pages.hasMore
             && autoPagesFetched < Self.maxAutoFilterPages
             && (displayed.count < 20 || reachedFilteredEnd)
@@ -108,8 +155,6 @@ struct FilterableTrackList<ExtraControls: View>: View {
                 )
             }
         }
-        .onAppear { recomputeDisplayed() }
-        .onChange(of: displayKey) { _, _ in recomputeDisplayed() }
         .task(id: canAutoFetchMore ? "\(activeFilter)|\(pages.items.count)" : "") {
             guard canAutoFetchMore else { return }
             autoPagesFetched += 1
@@ -137,24 +182,6 @@ struct FilterableTrackList<ExtraControls: View>: View {
 
     private var isCustomView: Bool {
         !activeFilter.isEmpty || sort != .custom
-    }
-
-    private func recomputeDisplayed() {
-        guard isCustomView else {
-            if !cachedCustomRows.isEmpty { cachedCustomRows = [] }
-            return
-        }
-        let filtered: [TrackRow] = if activeFilter.isEmpty {
-            list.rows
-        } else {
-            list.rows.filter { row in
-                row.name.localizedStandardContains(activeFilter)
-                    || row.artistNames.localizedStandardContains(activeFilter)
-                    || row.album.localizedStandardContains(activeFilter)
-            }
-        }
-        cachedCustomRows = sort.ordered(filtered, ascending: sortAscending)
-        customRevision &+= 1
     }
 }
 

@@ -47,6 +47,8 @@ final class Library {
     /// Every page has arrived (or loading gave up). Until then each page
     /// replaces the list, so the sidebar cannot remove from it.
     private(set) var albumsLoaded = false
+    private(set) var albumsLoading = false
+    private(set) var albumsError: String?
     /// Contexts played lately, which lead the sidebar.
     let recents: RecentContextsStore
     private(set) var playlistsError: String?
@@ -71,6 +73,8 @@ final class Library {
     @ObservationIgnored private let snapshotQueue = DispatchQueue(label: "com.cosmoss.nanyin.library-snapshot", qos: .utility)
     @ObservationIgnored private var playlistsVersion = 0
     @ObservationIgnored private var albumsVersion = 0
+    @ObservationIgnored private var playlistsFromSnapshot = false
+    @ObservationIgnored private var albumsFromSnapshot = false
     @ObservationIgnored private var cachedSidebarKey: (playlists: Int, albums: Int, recents: [RecentContextsStore.Entry])?
     @ObservationIgnored private var cachedSidebarItems: [SidebarItem] = []
     private var username: String?
@@ -131,8 +135,12 @@ final class Library {
         playlists = []
         savedAlbums = []
         albumsLoaded = false
+        albumsLoading = false
+        albumsError = nil
         albumsBusy = []
         playlistsLoaded = false
+        playlistsFromSnapshot = false
+        albumsFromSnapshot = false
         edit = nil
         pages = [:]
         pageOrder = []
@@ -156,10 +164,12 @@ final class Library {
             else { return }
             Task { @MainActor [weak self] in
                 guard let self, expectedAccount == self.account else { return }
-                if self.playlists.isEmpty, !self.playlistsLoaded {
+                if self.playlists.isEmpty, !self.playlistsLoaded, !snapshot.playlists.isEmpty {
+                    self.playlistsFromSnapshot = true
                     self.playlists = snapshot.playlists
                 }
-                if self.savedAlbums.isEmpty, !self.albumsLoaded {
+                if self.savedAlbums.isEmpty, !self.albumsLoaded, !snapshot.savedAlbums.isEmpty {
+                    self.albumsFromSnapshot = true
                     self.savedAlbums = snapshot.savedAlbums
                 }
             }
@@ -188,7 +198,6 @@ final class Library {
     /// when a cached snapshot is already visible to prevent sidebar jitter.
     func loadPlaylists() async {
         let expectedAccount = self.account
-        let hadSnapshot = !playlists.isEmpty
         playlistsError = nil
         playlistsLoaded = false
         var loaded: [Playlist] = []
@@ -198,13 +207,14 @@ final class Library {
                 let page = try await api.myPlaylists(offset: offset)
                 guard !Task.isCancelled, expectedAccount == self.account else { return }
                 loaded += page.items
-                if !hadSnapshot {
+                if !playlistsFromSnapshot {
                     playlists = loaded
                 }
                 offset += page.items.count
                 if page.next == nil || page.items.isEmpty { break }
             } while true
-            if hadSnapshot {
+            if playlistsFromSnapshot {
+                playlistsFromSnapshot = false
                 playlists = loaded
             }
             playlistsLoaded = true
@@ -228,8 +238,10 @@ final class Library {
     /// so `/me/albums` is never fetched twice.
     private func loadSavedAlbums() async {
         let expectedAccount = self.account
-        let hadSnapshot = !savedAlbums.isEmpty
         albumsLoaded = false
+        albumsLoading = true
+        albumsError = nil
+        syncAlbumsPage()
         var loaded: [SavedAlbum] = []
         var offset = 0
         do {
@@ -237,25 +249,36 @@ final class Library {
                 let page = try await api.savedAlbums(offset: offset)
                 guard !Task.isCancelled, expectedAccount == self.account else { return }
                 loaded += page.items
-                if !hadSnapshot {
+                if !albumsFromSnapshot {
                     savedAlbums = loaded
                 }
                 offset += page.items.count
                 if page.next == nil || page.items.isEmpty { break }
             } while true
-            if hadSnapshot {
+            if albumsFromSnapshot {
+                albumsFromSnapshot = false
                 savedAlbums = loaded
             }
+            albumsLoading = false
+            albumsLoaded = true
+            syncAlbumsPage()
             saveSnapshotAsync()
+        } catch is CancellationError {
+            return
         } catch {
             guard !Task.isCancelled, expectedAccount == self.account else { return }
+            albumsLoading = false
+            albumsError = error.localizedDescription
+            albumsLoaded = true
+            syncAlbumsPage()
         }
-        albumsLoaded = true
     }
 
     private func syncAlbumsPage() {
         if case .albums(let pager)? = pages[.albums] {
-            pager.replaceItems(savedAlbums.map(\.album), updateTotal: true)
+            let albums = savedAlbums.map(\.album)
+            let total: Int? = albumsLoading && albums.isEmpty ? nil : albums.count
+            pager.updateExternal(items: albums, total: total, isLoading: albumsLoading, error: albumsError)
         }
     }
 
@@ -741,7 +764,7 @@ final class Library {
     /// currently visible page never goes blank if the user already went back.
     func reloadLibraryPage(_ route: Route) {
         switch pages[route] {
-        case .albums(let pager)?: pager.reload()
+        case .albums?: startLoadingAlbums()
         case .artists(let pager)?: pager.reload()
         default: break
         }
@@ -808,7 +831,15 @@ final class Library {
         case .albums:
             // Reuse `savedAlbums` already loaded for the sidebar instead of
             // fetching `/me/albums` a second time.
-            content = .albums(Pager(items: savedAlbums.map(\.album)))
+            let albums = savedAlbums.map(\.album)
+            let total: Int? = albumsLoading && albums.isEmpty ? nil : albums.count
+            content = .albums(Pager(
+                items: albums,
+                total: total,
+                isLoading: albumsLoading,
+                error: albumsError,
+                onRetry: { [weak self] in self?.startLoadingAlbums() }
+            ))
         case .artists: content = .artists(.followedArtists(api: api))
         case .queue: return
         }

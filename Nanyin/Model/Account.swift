@@ -52,12 +52,16 @@ final class Account {
 
     private(set) var state: State = .restoring {
         didSet {
-            guard case .signedIn(let profile) = state else { return }
-            if case .signedIn(let previous) = oldValue, previous.id == profile.id { return }
-            onSignedIn(profile)
+            if case .signedIn(let profile) = state {
+                if case .signedIn(let previous) = oldValue, previous.id == profile.id { return }
+                onSignedIn(profile)
+            } else if case .signedIn = oldValue {
+                onSessionLost()
+            }
         }
     }
     var onSignedIn: (UserProfile) -> Void = { _ in }
+    var onSessionLost: () -> Void = {}
     var clientID: String {
         didSet {
             let cleaned = clientID.trimmingCharacters(in: .whitespacesAndNewlines)

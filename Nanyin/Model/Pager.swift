@@ -21,6 +21,7 @@ final class Pager<Item: Sendable, Cursor: Sendable> {
     private var generation = 0
     private var pagesLoaded = 0
     private let fetch: (Cursor) async throws -> Page
+    private var onExternalRetry: (() -> Void)?
 
     var hasMore: Bool { next != nil }
 
@@ -31,11 +32,20 @@ final class Pager<Item: Sendable, Cursor: Sendable> {
         loadMore()
     }
 
-    /// A list whose items are already known.
-    init(items: [Item]) {
+    /// A list whose items are already known, or externally driven by another model.
+    init(
+        items: [Item],
+        total: Int? = nil,
+        isLoading: Bool = false,
+        error: String? = nil,
+        onRetry: (() -> Void)? = nil
+    ) {
         self.first = nil
         self.items = items
-        total = items.count
+        self.total = total ?? (isLoading ? nil : items.count)
+        self.isLoading = isLoading
+        self.error = error
+        self.onExternalRetry = onRetry
         fetch = { _ in ([], nil, nil) }
     }
 
@@ -68,8 +78,22 @@ final class Pager<Item: Sendable, Cursor: Sendable> {
     }
 
     func retry() {
+        if let onExternalRetry {
+            error = nil
+            onExternalRetry()
+            return
+        }
         error = nil
         loadMore()
+    }
+
+    /// Updates an externally-driven pager's items, total, loading, and error states.
+    func updateExternal(items: [Item], total: Int?, isLoading: Bool, error: String?) {
+        self.items = items
+        self.total = total
+        self.isLoading = isLoading
+        self.error = error
+        revision += 1
     }
 
     /// Discards loaded pages and fetches again from the beginning.

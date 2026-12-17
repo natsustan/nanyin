@@ -16,6 +16,7 @@ final class Stars {
     @ObservationIgnored private var pending: Set<String> = []
     @ObservationIgnored private var debounceTask: Task<Void, Never>?
     @ObservationIgnored private var inFlightTasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var generation = 0
     /// Tracks a poller has had looked up once already (`isStarredAskingOnce`).
     @ObservationIgnored private var askedOnce: Set<String> = []
     private let api: SpotifyWebAPI
@@ -74,6 +75,7 @@ final class Stars {
     }
 
     func reset() {
+        generation &+= 1
         debounceTask?.cancel()
         debounceTask = nil
         for task in inFlightTasks.values { task.cancel() }
@@ -92,29 +94,36 @@ final class Stars {
         guard uri.hasPrefix("spotify:track:"), pending.insert(uri).inserted else { return }
         wanted.append(uri)
         debounceTask?.cancel()
+        let gen = generation
         debounceTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(300))
-            guard !Task.isCancelled, let self else { return }
+            guard !Task.isCancelled, let self, self.generation == gen else { return }
             let uris = Array(self.wanted.suffix(Self.batch * 2))
             self.pending.subtract(self.wanted.dropLast(uris.count))
             self.wanted = []
             guard !uris.isEmpty else { return }
             let id = UUID()
             let task = Task { [weak self] in
-                await self?.lookUp(uris)
-                self?.inFlightTasks.removeValue(forKey: id)
+                await self?.lookUp(uris, generation: gen)
+                if let self, self.generation == gen {
+                    self.inFlightTasks.removeValue(forKey: id)
+                }
             }
             self.inFlightTasks[id] = task
         }
     }
 
-    private func lookUp(_ uris: [String]) async {
-        defer { pending.subtract(uris) }
+    private func lookUp(_ uris: [String], generation gen: Int) async {
+        defer {
+            if self.generation == gen {
+                pending.subtract(uris)
+            }
+        }
         for start in stride(from: 0, to: uris.count, by: Self.batch) {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, self.generation == gen else { return }
             let batch = Array(uris[start ..< min(start + Self.batch, uris.count)])
             let answers = try? await api.libraryContains(batch)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, self.generation == gen else { return }
             if let answers, answers.count == batch.count {
                 for (uri, starred) in zip(batch, answers) where known[uri] == nil {
                     known[uri] = starred

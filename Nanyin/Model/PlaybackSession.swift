@@ -298,6 +298,7 @@ final class PlaybackSession {
 
     private func request<T: Decodable & Sendable>(_ ask: CoreAsk) async throws -> T {
         try await untilReady()
+        try Task.checkCancellation()
         guard let engine else { throw ReadError.notConnected }
         return try await engine.request(ask)
     }

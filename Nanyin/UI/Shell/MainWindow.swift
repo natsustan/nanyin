@@ -216,6 +216,7 @@ private struct RouteView: View {
             WhatsNewPage(model: model)
         case (.likedSongs, .tracks(let list)?):
             StarredPage(list: list)
+                .id("starred-\(app.library.contentVersion)")
         case (.playlist(let id), .tracks(let list)?):
             PlaylistPage(playlist: app.library.playlist(id), list: list)
                 .id("\(id)-\(app.library.contentVersion)")

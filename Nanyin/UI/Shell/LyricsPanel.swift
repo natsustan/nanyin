@@ -168,9 +168,9 @@ private struct LyricsSchedule: TimelineSchedule {
         dates.reserveCapacity(lineStartsMs.count + 1)
         var lastDate = start
         for lineMs in lineStartsMs where lineMs > currentMs {
-            // +10 ms buffer guarantees `position.current(at: target) >= lineMs`
-            // despite sub-millisecond timer jitter.
-            let target = position.at.addingTimeInterval(Double(lineMs - position.ms + 10) / 1000.0)
+            // +25 ms buffer (> 1.5 frames at 60 Hz) guarantees
+            // `position.current(at: target) >= lineMs` despite display jitter.
+            let target = position.at.addingTimeInterval(Double(lineMs - position.ms + 25) / 1000.0)
             if target > lastDate {
                 dates.append(target)
                 lastDate = target

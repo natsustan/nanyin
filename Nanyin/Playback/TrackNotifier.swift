@@ -48,6 +48,10 @@ final class TrackNotifier: NSObject {
                    Self.writeAttachmentFile(cgImage)
                }).value
             {
+                guard !Task.isCancelled, !NSApp.isActive else {
+                    try? FileManager.default.removeItem(at: fileURL)
+                    return
+                }
                 if let attachment = try? UNNotificationAttachment(identifier: "cover", url: fileURL) {
                     content.attachments = [attachment]
                 } else {

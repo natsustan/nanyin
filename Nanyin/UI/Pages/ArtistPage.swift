@@ -249,8 +249,7 @@ private struct ArtistPopularRows: View {
         let isPlaying = app.player.isPlaying
         VStack(spacing: 0) {
             CompactTrackHeader(showAlbum: showAlbum, showPlays: hasPlays)
-            ForEach(displayed.indices, id: \.self) { index in
-                let row = displayed[index]
+            ForEach(Array(displayed.enumerated()), id: \.element.id) { index, row in
                 CompactTrackRow(
                     rank: index + 1,
                     row: row,

@@ -114,13 +114,14 @@ final class PlaybackEngine {
     }
 }
 
+/// Serial background queue for decoding pushed core events off the main actor
+/// while strictly preserving callback arrival order across Rust worker threads.
+private let coreEventDecodeQueue = DispatchQueue(label: "com.cosmoss.nanyin.core-events", qos: .userInitiated)
+
 /// The core's event callback. Rust calls it on its own worker threads, so it
 /// must not be isolated to the main actor: a closure written inside
 /// `PlaybackEngine` would inherit `@MainActor`, and Swift 6 checks that
 /// isolation on entry (in Release the failed check traps).
-///
-/// JSON decoding runs here on the worker thread so large events never stall
-/// the main actor, and replies are routed by `replyRequest` with zero probing.
 private func receiveCoreEvent(
     _: UnsafeMutableRawPointer?,
     generation: UInt64,
@@ -136,14 +137,16 @@ private func receiveCoreEvent(
         }
         return
     }
-    do {
-        let event = try JSONDecoder().decode(CoreEvent.self, from: data)
-        DispatchQueue.main.async {
-            MainActor.assumeIsolated { PlaybackEngine.shared.receiveEvent(generation, event) }
+    coreEventDecodeQueue.async {
+        do {
+            let event = try JSONDecoder().decode(CoreEvent.self, from: data)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { PlaybackEngine.shared.receiveEvent(generation, event) }
+            }
+        } catch {
+            let text = String(decoding: data, as: UTF8.self)
+            NSLog("Nanyin: undecodable core event %@", text)
         }
-    } catch {
-        let text = String(decoding: data, as: UTF8.self)
-        NSLog("Nanyin: undecodable core event %@", text)
     }
 }
 

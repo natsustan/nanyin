@@ -24,6 +24,8 @@ public final class RecentContextsStore {
     @ObservationIgnored private let asyncIO: Bool
     @ObservationIgnored private var fileURL: URL?
     @ObservationIgnored private var loadGeneration = 0
+    @ObservationIgnored private var isLoadingAsync = false
+    @ObservationIgnored private var needsSaveAfterLoad = false
     @ObservationIgnored private let ioQueue = DispatchQueue(label: "com.cosmoss.nanyin.recents-io", qos: .utility)
 
     public init(directory: URL, asyncIO: Bool = false) {
@@ -44,6 +46,8 @@ public final class RecentContextsStore {
 
     public func load(for accountID: String) {
         loadGeneration += 1
+        isLoadingAsync = false
+        needsSaveAfterLoad = false
         let url = directory.appending(path: Self.filename(for: accountID))
         fileURL = url
         guard let data = try? Data(contentsOf: url),
@@ -56,10 +60,12 @@ public final class RecentContextsStore {
     }
 
     /// Loads persisted recent contexts off the main actor and merges with any
-    /// entries recorded before the disk read finishes.
+    /// entries recorded before the disk read finishes, deferring writes until merged.
     public func loadAsync(for accountID: String) {
         loadGeneration += 1
         let gen = loadGeneration
+        isLoadingAsync = true
+        needsSaveAfterLoad = false
         let url = directory.appending(path: Self.filename(for: accountID))
         fileURL = url
         entries = []
@@ -74,9 +80,14 @@ public final class RecentContextsStore {
             }
             Task { @MainActor [weak self] in
                 guard let self, self.loadGeneration == gen else { return }
+                self.isLoadingAsync = false
                 let merged = self.entries.isEmpty ? decoded : Self.normalized(self.entries + decoded)
                 if merged != self.entries {
                     self.entries = merged
+                }
+                if self.needsSaveAfterLoad {
+                    self.needsSaveAfterLoad = false
+                    self.save()
                 }
             }
         }
@@ -84,8 +95,17 @@ public final class RecentContextsStore {
 
     public func unload() {
         loadGeneration += 1
+        isLoadingAsync = false
+        needsSaveAfterLoad = false
         fileURL = nil
         entries = []
+    }
+
+    /// Waits for all queued background I/O to complete (used in tests).
+    public func flushIO() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            ioQueue.async { continuation.resume() }
+        }
     }
 
     /// Notes that `uri` started playing at `date`.
@@ -132,6 +152,10 @@ public final class RecentContextsStore {
 
     private func save() {
         guard let fileURL else { return }
+        if isLoadingAsync {
+            needsSaveAfterLoad = true
+            return
+        }
         let snapshot = entries
         let dir = directory
         if asyncIO {

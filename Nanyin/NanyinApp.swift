@@ -13,17 +13,17 @@ private let checksForUpdates = true
 struct NanyinApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var app: AppModel
-    private let updater = SPUStandardUpdaterController(
-        startingUpdater: checksForUpdates && !AppInstance.isSecondary,
-        updaterDelegate: nil,
-        userDriverDelegate: nil)
+    private let updater: SPUStandardUpdaterController
 
     init() {
-        // Configure URLCache.shared before constructing AppModel so the
-        // URLSession created inside ProxyManager captures this 64 MB / 512 MB
-        // cache instead of macOS's tiny default.
+        // Configure URLCache.shared before constructing AppModel or Sparkle so
+        // every URLSession captures this 64 MB / 512 MB cache instead of macOS's default.
         URLCache.shared = URLCache(memoryCapacity: 64 << 20, diskCapacity: 512 << 20)
         _app = State(wrappedValue: AppModel())
+        updater = SPUStandardUpdaterController(
+            startingUpdater: checksForUpdates && !AppInstance.isSecondary,
+            updaterDelegate: nil,
+            userDriverDelegate: nil)
     }
 
     var body: some Scene {

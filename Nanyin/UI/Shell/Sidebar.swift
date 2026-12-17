@@ -573,10 +573,7 @@ private struct NowPlayingCover: View {
 
     @ViewBuilder private func menu(_ track: CoreTrack) -> some View {
         if track.isTrack {
-            let isStarred = app.stars.isStarred(track.uri) == true
-            Button(isStarred ? "Remove from Starred" : "Add to Starred") {
-                app.stars.toggle(track.uri)
-            }
+            NowPlayingStarMenuItem(uri: track.uri)
             Divider()
         }
         TrackMenuContent(items: app.songMenu(
@@ -624,5 +621,18 @@ private struct NowPlayingStarButton: View {
         }
         .buttonStyle(.plain)
         .help(isStarred ? "Remove from Starred" : "Add to Starred")
+    }
+}
+
+private struct NowPlayingStarMenuItem: View {
+    @Environment(AppModel.self) private var app
+    let uri: String
+
+    var body: some View {
+        let _ = app.stars.version
+        let isStarred = app.stars.isStarred(uri) == true
+        Button(isStarred ? "Remove from Starred" : "Add to Starred") {
+            app.stars.toggle(uri)
+        }
     }
 }

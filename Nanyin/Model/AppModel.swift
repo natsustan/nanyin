@@ -142,6 +142,9 @@ final class AppModel {
             library.signedIn(as: profile.id, showing: navigator.current)
             openPendingLink()
         }
+        account.onSessionLost = { [weak self] in
+            self?.clearSessionModels()
+        }
         session.onReady = { [weak self] in
             self?.showPlaybackOnboarding = false
             self?.openPendingLink()
@@ -149,9 +152,16 @@ final class AppModel {
         }
         account.retrySavedSignIn()
         // Spotify refused the saved grant during some request: sign out
-        // everywhere, as if the user had.
+        // everywhere, without overwriting an explicit `.failed` error state.
         Task { [weak self, revocations = account.auth.revocations] in
-            for await _ in revocations { await self?.signOut() }
+            for await _ in revocations {
+                guard let self else { return }
+                if case .failed = self.account.state {
+                    self.clearSessionModels()
+                } else {
+                    await self.signOut()
+                }
+            }
         }
     }
 
@@ -259,7 +269,7 @@ final class AppModel {
         }
     }
 
-    func signOut() async {
+    private func clearSessionModels() {
         linkLookupTask?.cancel()
         linkLookupTask = nil
         pendingLink = nil
@@ -278,6 +288,10 @@ final class AppModel {
         library.signedOut()
         stars.reset()
         navigator.reset()
+    }
+
+    func signOut() async {
+        clearSessionModels()
         await account.signOut()
     }
 }

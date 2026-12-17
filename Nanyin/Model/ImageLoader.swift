@@ -81,6 +81,7 @@ private actor ImageFetchPipeline {
     }
 
     private struct InFlight {
+        let id = UUID()
         var task: Task<Void, Never>?
         var waiters: [UUID: CheckedContinuation<DecodedImage?, Never>] = [:]
     }
@@ -110,10 +111,11 @@ private actor ImageFetchPipeline {
                     inFlight[key] = existing
                 } else {
                     var entry = InFlight()
+                    let taskID = entry.id
                     entry.waiters[waiterID] = continuation
                     let task = Task(priority: .utility) { [weak self] in
                         let result = await self?.runFetch(url: url, maxPixelSize: maxPixelSize, transport: transport)
-                        await self?.complete(key: key, result: result)
+                        await self?.complete(key: key, taskID: taskID, result: result)
                     }
                     entry.task = task
                     inFlight[key] = entry
@@ -137,8 +139,10 @@ private actor ImageFetchPipeline {
         continuation.resume(returning: nil)
     }
 
-    private func complete(key: Key, result: DecodedImage?) {
-        guard let entry = inFlight.removeValue(forKey: key) else { return }
+    private func complete(key: Key, taskID: UUID, result: DecodedImage?) {
+        guard inFlight[key]?.id == taskID,
+              let entry = inFlight.removeValue(forKey: key)
+        else { return }
         for continuation in entry.waiters.values {
             continuation.resume(returning: result)
         }
@@ -152,7 +156,11 @@ private actor ImageFetchPipeline {
               let (data, _) = try? await session.data(from: url),
               !Task.isCancelled
         else { return nil }
-        return Self.decode(data, maxPixelSize: maxPixelSize)
+        // Run ImageIO downsampling off the actor executor so concurrent downloads
+        // decode in parallel without stalling `fetch`/`cancelWaiter` bookkeeping.
+        return await Task.detached(priority: .utility) {
+            Self.decode(data, maxPixelSize: maxPixelSize)
+        }.value
     }
 
     private func acquireSlot() async -> Bool {

@@ -85,4 +85,27 @@ struct RecentContextsTests {
         #expect(LibraryOrder.mix(playlists: [], albums: [], recent: ["p"]).isEmpty)
         #expect(LibraryOrder.mix(playlists: ["p1", "p1"], albums: ["a1", "a1", "p1"], recent: ["a1"]) == ["a1", "p1"])
     }
+
+    @Test func loadAsyncPreservesDiskEntriesWhenNotingDuringLoad() async {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: "recent-contexts-async-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let seed = RecentContextsStore(directory: directory)
+        seed.load(for: "listener")
+        seed.note("spotify:playlist:old", at: Date(timeIntervalSince1970: 100))
+
+        let asyncStore = RecentContextsStore(directory: directory, asyncIO: true)
+        asyncStore.loadAsync(for: "listener")
+        asyncStore.note("spotify:album:new", at: Date(timeIntervalSince1970: 200))
+        await asyncStore.flushIO()
+        try? await Task.sleep(for: .milliseconds(30))
+        await asyncStore.flushIO()
+
+        #expect(asyncStore.entries.map(\.uri) == ["spotify:album:new", "spotify:playlist:old"])
+
+        let verified = RecentContextsStore(directory: directory)
+        verified.load(for: "listener")
+        #expect(verified.entries.map(\.uri) == ["spotify:album:new", "spotify:playlist:old"])
+    }
 }

@@ -42,18 +42,25 @@ impl QueueResolver {
         next: Vec<QueueTrack>,
         emit: impl Fn(Event) + Send + 'static,
     ) {
-        let entries: Vec<(SpotifyUri, bool)> = next
-            .iter()
-            .filter_map(|track| {
-                let uri = SpotifyUri::from_uri(&track.uri).ok()?;
-                uri.is_playable().then(|| (uri, track.provider == "queue"))
-            })
-            .take(PREFETCH)
-            .collect();
-        if let Ok(mut last) = self.last.lock() {
-            let kept: Vec<QueueTrack> = next.into_iter().take(PREFETCH).collect();
-            *last = Some((context_uri.clone(), kept));
+        let mut entries: Vec<(SpotifyUri, bool)> = Vec::with_capacity(PREFETCH);
+        let mut kept: Vec<QueueTrack> = Vec::with_capacity(PREFETCH);
+        for track in next {
+            let Ok(uri) = SpotifyUri::from_uri(&track.uri) else {
+                continue;
+            };
+            if !uri.is_playable() {
+                continue;
+            }
+            entries.push((uri, track.provider == "queue"));
+            kept.push(track);
+            if entries.len() >= PREFETCH {
+                break;
+            }
         }
+        *self
+            .last
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((context_uri.clone(), kept));
         let generation = self.latest.fetch_add(1, Ordering::SeqCst) + 1;
         let shown_len = entries.len().min(SHOWN);
         let shown_entries = &entries[..shown_len];
