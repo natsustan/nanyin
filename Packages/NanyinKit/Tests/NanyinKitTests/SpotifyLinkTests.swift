@@ -15,6 +15,21 @@ struct SpotifyLinkTests {
         #expect(SpotifyLink.parse("spotify:user:spotify:playlist:37i9dQZF1DXcBWIGoYBM5M") == .playlist(id: "37i9dQZF1DXcBWIGoYBM5M"))
     }
 
+    @Test func parsesLinksOpenedByOtherApps() {
+        #expect(
+            SpotifyLink.parse("spotify:track:4uLU6hMCjMI75M1A2tKUQC?si=abc123&context=spotify%3Aalbum%3Ax")
+                == .track(id: "4uLU6hMCjMI75M1A2tKUQC")
+        )
+        #expect(SpotifyLink.parse("spotify://album/1DFixLWuPkv3KT3TnV35m3") == .album(id: "1DFixLWuPkv3KT3TnV35m3"))
+        #expect(
+            SpotifyLink.parse("spotify://playlist/37i9dQZF1DXcBWIGoYBM5M?si=x")
+                == .playlist(id: "37i9dQZF1DXcBWIGoYBM5M")
+        )
+        #expect(SpotifyLink.parse("spotify:track:4uLU6hMCjMI75M1A2tKUQC#x") == .track(id: "4uLU6hMCjMI75M1A2tKUQC"))
+        #expect(SpotifyLink.parse("spotify://") == nil)
+        #expect(SpotifyLink.parse("spotify:?si=x") == nil)
+    }
+
     @Test func parsesWebURLs() {
         #expect(
             SpotifyLink.parse("https://open.spotify.com/album/1DFixLWuPkv3KT3TnV35m3?si=abcdef123")

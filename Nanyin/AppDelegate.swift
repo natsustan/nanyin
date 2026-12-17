@@ -21,7 +21,8 @@ enum AppInstance {
 
 /// Handles macOS application lifecycle hooks that SwiftUI's `App` protocol does
 /// not cover directly: single-instance enforcement, clean librespot disconnect
-/// on quit, system wake reconnection, and Dock reopen.
+/// on quit, system wake reconnection, Dock reopen, and `spotify:` links
+/// opened by other apps.
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var wakeObserver: NSObjectProtocol?
@@ -32,7 +33,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.yieldActivation(to: existing)
             existing.activate(options: [.activateAllWindows])
             NSApp.terminate(nil)
+            return
         }
+        // Registered before launch finishes, so the link that launched the
+        // app arrives too.
+        NSAppleEventManager.shared().setEventHandler(
+            self,
+            andSelector: #selector(handleGetURL(_:withReply:)),
+            forEventClass: AEEventClass(kInternetEventClass),
+            andEventID: AEEventID(kAEGetURL))
+    }
+
+    /// A `spotify:` link from a browser's "Open in Spotify", `open`, or
+    /// AppleScript's `open location`.
+    @objc private func handleGetURL(_ event: NSAppleEventDescriptor, withReply reply: NSAppleEventDescriptor) {
+        guard let text = event.paramDescriptor(forKeyword: AEKeyword(keyDirectObject))?.stringValue else { return }
+        AppModel.active?.openExternalLink(text)
+        Self.showMainWindow()
     }
 
     /// Brings the main window forward, out of the Dock if minimized.

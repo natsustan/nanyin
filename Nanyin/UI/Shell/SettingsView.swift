@@ -1,12 +1,14 @@
 import NanyinKit
 import SwiftUI
 
-/// Standard macOS Settings window (`⌘,`) for notifications, playback
-/// quality and output, Connect device name, network proxy, cache management,
-/// and diagnostics.
+/// Standard macOS Settings window (`⌘,`) for notifications and links,
+/// playback quality and output, Connect device name, network proxy, cache
+/// management, and diagnostics.
 struct SettingsView: View {
     @Environment(AppModel.self) private var app
     @State private var selectedTab: Tab = .general
+    @State private var handlesLinks = SpotifyLinkHandler.isDefault
+    @State private var linkHandlerError: String?
 
     enum Tab: String, CaseIterable, Identifiable {
         case general = "General"
@@ -45,7 +47,10 @@ struct SettingsView: View {
         }
         .frame(width: 470, height: 420)
         .preferredColorScheme(.dark)
-        .onAppear { app.settings.refreshCacheSize() }
+        .onAppear {
+            app.settings.refreshCacheSize()
+            handlesLinks = SpotifyLinkHandler.isDefault
+        }
         .onDisappear {
             app.settings.discardTransientState()
             app.proxy.discardUnsavedChanges()
@@ -88,6 +93,32 @@ struct SettingsView: View {
                 }
                 .toggleStyle(.checkbox)
                 sectionNote("Only while Nanyin is in the background. macOS asks for permission the first time; change it later in System Settings → Notifications.")
+            }
+
+            Divider().overlay(Theme.divider)
+
+            VStack(alignment: .leading, spacing: 6) {
+                sectionHeading("Spotify Links")
+                HStack(spacing: 10) {
+                    Text(handlesLinks ? "Nanyin opens spotify: links." : "Another app opens spotify: links.")
+                        .font(AquaFont.regular(12))
+                        .foregroundStyle(Theme.text)
+                    Spacer()
+                    Button("Open Links in Nanyin") {
+                        Task {
+                            linkHandlerError = await SpotifyLinkHandler.makeDefault()
+                            handlesLinks = SpotifyLinkHandler.isDefault
+                        }
+                    }
+                    .buttonStyle(TexturedButtonStyle())
+                    .disabled(handlesLinks)
+                }
+                sectionNote("“Open in Spotify” on the web, and spotify: links in other apps, open here: songs play, and albums, artists and playlists open their page.")
+                if let linkHandlerError {
+                    Text(linkHandlerError)
+                        .font(AquaFont.regular(11.5))
+                        .foregroundStyle(Theme.hex(0xF08B7D))
+                }
             }
         }
     }
