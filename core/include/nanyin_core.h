@@ -9,4 +9,6 @@ void nanyin_init(nanyin_event_callback callback, void *context, const char *log_
 uint64_t nanyin_connect(const char *config_json);
 int32_t nanyin_command(const char *command_json);
 int32_t nanyin_request(const char *request_json);
+// device_name: a Core Audio output device's name, or NULL for the system default.
+void nanyin_set_output(const char *device_name);
 void nanyin_disconnect(void);

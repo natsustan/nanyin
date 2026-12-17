@@ -1507,6 +1507,7 @@ name = "nanyin-core"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "cpal",
  "env_logger",
  "http",
  "librespot-connect",
@@ -1516,6 +1517,7 @@ dependencies = [
  "librespot-protocol",
  "log",
  "protobuf",
+ "rodio",
  "serde",
  "serde_json",
  "tokio",

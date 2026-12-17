@@ -39,6 +39,10 @@ env_logger = "0.11"
 url = "2"
 librespot-protocol = { git = "https://github.com/natsustan/librespot", rev = "4a148b236b65a996c68eb8220028bff73c052695", version = "0.8.0" }
 protobuf = "3"
+# The output sink (src/output.rs); the same versions librespot's Rodio
+# backend uses, so one copy of each is built.
+cpal = "0.16"
+rodio = { version = "0.21", default-features = false, features = ["playback"] }
 
 [profile.release]
 lto = true

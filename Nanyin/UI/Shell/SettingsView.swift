@@ -1,8 +1,8 @@
 import NanyinKit
 import SwiftUI
 
-/// Standard macOS Settings window (`⌘,`) for playback quality, Connect device
-/// name, network proxy, cache management, and diagnostics.
+/// Standard macOS Settings window (`⌘,`) for playback quality and output,
+/// Connect device name, network proxy, cache management, and diagnostics.
 struct SettingsView: View {
     @Environment(AppModel.self) private var app
     @State private var selectedTab: Tab = .playback
@@ -77,6 +77,18 @@ struct SettingsView: View {
         @Bindable var settings = app.settings
         return VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 6) {
+                sectionHeading("Output")
+                outputMenu
+                sectionNote(
+                    app.outputs.chosenIsMissing
+                        ? "\(app.outputs.chosenName ?? "The chosen device") is not connected; playing through the system default until it is."
+                        : "Nanyin can play through another device than the rest of the Mac. Switching does not interrupt the song."
+                )
+            }
+
+            Divider().overlay(Theme.divider)
+
+            VStack(alignment: .leading, spacing: 6) {
                 sectionHeading("Audio Quality")
                 HStack(spacing: 6) {
                     ForEach(PlaybackSettings.AudioQuality.allCases) { quality in
@@ -145,6 +157,34 @@ struct SettingsView: View {
                 sectionNote("Shown as “\(settings.effectiveDeviceName)” in other Spotify apps. Leave blank for the default name.")
             }
         }
+    }
+
+    private var outputMenu: some View {
+        let outputs = app.outputs
+        let title = outputs.chosenUID == nil
+            ? outputs.systemDefaultTitle
+            : outputs.chosen?.name ?? "\(outputs.chosenName ?? "Device") (Not Connected)"
+        return Menu {
+            Button {
+                outputs.choose(nil)
+            } label: {
+                Text(outputs.chosenUID == nil ? "✓ \(outputs.systemDefaultTitle)" : outputs.systemDefaultTitle)
+            }
+            Divider()
+            ForEach(outputs.devices) { device in
+                Button {
+                    outputs.choose(device)
+                } label: {
+                    Text(outputs.chosenUID == device.uid ? "✓ \(device.name)" : device.name)
+                }
+            }
+        } label: {
+            Text("\(title) ▾")
+                .font(AquaFont.bold(11))
+        }
+        .menuStyle(.button)
+        .buttonStyle(GraphiteActionButtonStyle())
+        .fixedSize()
     }
 
     // MARK: - Network

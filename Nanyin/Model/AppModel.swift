@@ -21,6 +21,7 @@ final class AppModel {
     let recents: RecentContextsStore
     let navigator = Navigator()
     let notices = Notices()
+    let outputs: AudioOutputs
     /// The credits sheet on the main window, while open.
     var credits: TrackCredits?
     /// Whether the right-hand synced lyrics pane is open.
@@ -70,6 +71,9 @@ final class AppModel {
             activateEngine: !secondaryInstance
         )
         player = Player(session: session, notices: notices)
+        outputs = AudioOutputs(apply: secondaryInstance
+            ? { _ in }
+            : { PlaybackEngine.shared.setOutput(deviceName: $0) })
         connect = ConnectDevices(api: account.api, session: session, player: player, notices: notices)
         lyrics = LyricsModel(session: session, transport: proxy.transport, bundleID: bundleID)
         stars = Stars(api: account.api)

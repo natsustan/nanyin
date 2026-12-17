@@ -11,6 +11,7 @@ mod commands;
 mod engine;
 mod events;
 mod logging;
+mod output;
 mod pathfinder;
 mod queue;
 mod reads;
@@ -212,6 +213,14 @@ pub extern "C" fn nanyin_request(request_json: *const c_char) -> i32 {
         emit(Event::Reply { request, ok, error });
     });
     0
+}
+
+/// Plays through the output device named `device_name` (its Core Audio
+/// name) from the next audio packet on, or through the system default
+/// output for null. Needs no engine; the choice holds for every later one.
+#[unsafe(no_mangle)]
+pub extern "C" fn nanyin_set_output(device_name: *const c_char) {
+    output::choose(read_str(device_name).map(str::to_owned));
 }
 
 /// Shuts the engine down and stops any song a dropped session left
