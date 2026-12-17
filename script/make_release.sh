@@ -33,6 +33,9 @@ NOTARY_PROFILE="${NANYIN_NOTARY_PROFILE:-notarization}"
 SPARKLE_ACCOUNT="${NANYIN_SPARKLE_ACCOUNT:-nanyin}"
 REPO_URL="https://github.com/natsustan/nanyin"
 
+# Regenerate first: a project made before the last version bump would still
+# build the old MARKETING_VERSION.
+"$ROOT_DIR/script/generate_project.sh"
 export NANYIN_CONFIGURATION=Release
 "$ROOT_DIR/script/build.sh"
 source "$ROOT_DIR/script/signing.sh"
@@ -60,6 +63,11 @@ SIGNATURE="$(codesign -dvv "$APP" 2>&1)"
 VERSION="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Contents/Info.plist")"
 DMG="$DIST/Nanyin-$VERSION.dmg"
 mkdir -p "$DIST"
+# A published version's archive is the base of later deltas; never replace it.
+if $NOTARIZE && [[ -e "$UPDATES/Nanyin-$VERSION.zip" ]]; then
+    echo "$UPDATES/Nanyin-$VERSION.zip exists: bump MARKETING_VERSION first." >&2
+    exit 1
+fi
 
 # notarytool exits 0 even when Apple refuses the submission; read the status.
 notarize() {
