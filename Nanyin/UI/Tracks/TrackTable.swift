@@ -332,7 +332,7 @@ struct TrackMenuContent: View {
 }
 
 /// A menu item that runs a closure.
-private final class MenuAction: NSMenuItem {
+final class MenuAction: NSMenuItem {
     private let run: (() -> Void)?
 
     init(title: String, action: (() -> Void)?) {
