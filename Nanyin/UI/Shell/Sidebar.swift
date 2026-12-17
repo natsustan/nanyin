@@ -495,9 +495,7 @@ private struct NowPlayingCover: View {
     @State private var hovering = false
 
     var body: some View {
-        let _ = app.stars.version
         if let track = app.player.track {
-            let starred = track.isTrack ? app.stars.isStarred(track.uri) : nil
             let primaryInk = Theme.metalText.opacity(appearsActive ? 1 : 0.65)
             let secondaryInk = Theme.metalSecondaryText.opacity(appearsActive ? 1 : 0.65)
             VStack(spacing: 0) {
@@ -533,20 +531,7 @@ private struct NowPlayingCover: View {
                     .lineLimit(1)
                     Spacer(minLength: 0)
                     if track.isTrack {
-                        let isStarred = starred == true
-                        Button { app.stars.toggle(track.uri) } label: {
-                            Image(systemName: isStarred ? "star.fill" : "star")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(
-                                    isStarred
-                                        ? Theme.star
-                                        : Theme.metalSecondaryText.opacity(starred == nil ? 0.35 : 0.8)
-                                )
-                                .frame(width: 22, height: 22)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .help(isStarred ? "Remove from Starred" : "Add to Starred")
+                        NowPlayingStarButton(uri: track.uri)
                     }
                 }
                 .padding(.horizontal, 8)
@@ -613,5 +598,31 @@ private struct ArtworkToggle: View {
             .frame(width: 16, height: 16)
             .background(Theme.artworkButton, in: RoundedRectangle(cornerRadius: 3))
             .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Theme.artworkButtonEdge, lineWidth: 0.5))
+    }
+}
+
+/// Isolated star toggle so `app.stars.version` bumps during track-table scroll
+/// never invalidate the whole `NowPlayingCover` (artwork, LinkText, menu).
+private struct NowPlayingStarButton: View {
+    @Environment(AppModel.self) private var app
+    let uri: String
+
+    var body: some View {
+        let _ = app.stars.version
+        let starred = app.stars.isStarred(uri)
+        let isStarred = starred == true
+        Button { app.stars.toggle(uri) } label: {
+            Image(systemName: isStarred ? "star.fill" : "star")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(
+                    isStarred
+                        ? Theme.star
+                        : Theme.metalSecondaryText.opacity(starred == nil ? 0.35 : 0.8)
+                )
+                .frame(width: 22, height: 22)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(isStarred ? "Remove from Starred" : "Add to Starred")
     }
 }
