@@ -10,7 +10,16 @@ export PATH="$HOME/.local/share/mise/shims:/opt/homebrew/bin:$HOME/.cargo/bin:$P
 unset SDKROOT MACOSX_DEPLOYMENT_TARGET_SETTING_NAME
 export MACOSX_DEPLOYMENT_TARGET=15.0
 if [[ "${CONFIGURATION:-Debug}" == "Release" ]]; then
-    exec mise exec -- cargo build --release
+    PROFILE_DIR="release"
+    CARGO_FLAGS=(--release)
 else
-    exec mise exec -- cargo build
+    PROFILE_DIR="debug"
+    CARGO_FLAGS=()
 fi
+
+LIB_PATH="$ROOT_DIR/core/target/$PROFILE_DIR/libnanyin_core.a"
+if [[ -f "$LIB_PATH" ]] && [[ -z "$(find Cargo.toml Cargo.lock .cargo/config.toml include src -type f -newer "$LIB_PATH" -print -quit 2>/dev/null)" ]]; then
+    exit 0
+fi
+
+exec mise exec -- cargo build "${CARGO_FLAGS[@]}"
