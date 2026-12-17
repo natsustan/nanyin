@@ -36,9 +36,10 @@ Nanyin never sees your Spotify password; OAuth tokens and playback credentials a
 - **Library & Playlists**: Starred (Liked Songs) with filter and sort, Saved Albums, Followed Artists, creating/renaming/editing/deleting playlists, drag-and-drop tracks onto sidebar playlists and drag-to-reorder within playlists, in-playlist filter and sort, album saving, and artist following.
 - **What's New**: Followed artists' new releases, personalized mixes, top artists, top tracks, and recently played history.
 - **Search & Links**: Search tracks, artists, albums, and playlists, or paste any `open.spotify.com` URL / `spotify:` URI directly into the search bar.
-- **Native Playback & Connect**: High-quality playback (96 / 160 / 320 kbps), optional volume normalization, mute & volume shortcuts, Play Queue management, Spotify Connect device switching and takeover, song credits, macOS media keys and Control Center integration, and automatic recovery after sleep or brief drops.
+- **Native Playback & Connect**: High-quality playback (96 / 160 / 320 kbps), optional volume normalization, a choice of audio output device (switched mid-song, following the system default unless you pick one), mute & volume shortcuts, Play Queue management, Spotify Connect device switching and takeover, song credits, macOS media keys and Control Center integration, and automatic recovery after sleep or brief drops.
 - **Synced Lyrics**: On-demand synced lyrics panel (`⌘⇧L`) with click-to-seek, powered by Spotify's lyrics service over your playback session with [LRCLIB](https://lrclib.net) fallback and local caching.
-- **Settings (`⌘,`)**: Audio quality, volume normalization, custom Connect device name, HTTP/SOCKS5 proxy configuration, cache management, and one-click log access.
+- **Mac Integration**: A Dock menu with the song now playing and playback controls, a notification when a song starts while Nanyin is in the background, and `spotify:` links (a browser's “Open in Spotify”, `open spotify:…`) opening in Nanyin.
+- **Settings (`⌘,`)**: Song notifications, handling `spotify:` links, audio output, audio quality, volume normalization, custom Connect device name, HTTP/SOCKS5 proxy configuration, cache management, and one-click log access.
 
 ## AppleScript & Automation
 
