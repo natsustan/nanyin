@@ -21,6 +21,7 @@ struct TrackRow: Identifiable, Hashable, Sendable {
     let uri: String
     let name: String
     let artists: [Artist]
+    let artistNames: String
     let album: String
     let durationMs: Int
     let duration: String
@@ -38,13 +39,34 @@ struct TrackRow: Identifiable, Hashable, Sendable {
         self.uri = uri
         self.name = name
         self.artists = artists
+        artistNames = Self.joinArtists(artists)
         self.album = album
         self.durationMs = max(durationMs, 0)
         duration = Self.format(ms: durationMs)
         self.popularity = popularity
         addedDate = added
-        self.added = added?.formatted(date: .numeric, time: .omitted) ?? ""
+        self.added = added.map { Self.formatDate($0) } ?? ""
         self.isPlayable = isPlayable
+    }
+
+    private init(
+        id: Int, uri: String, name: String, artists: [Artist], artistNames: String,
+        album: String, durationMs: Int, duration: String, popularity: Int?,
+        addedDate: Date?, added: String, isPlayable: Bool, albumRoute: Route?
+    ) {
+        self.id = id
+        self.uri = uri
+        self.name = name
+        self.artists = artists
+        self.artistNames = artistNames
+        self.album = album
+        self.durationMs = durationMs
+        self.duration = duration
+        self.popularity = popularity
+        self.addedDate = addedDate
+        self.added = added
+        self.isPlayable = isPlayable
+        self.albumRoute = albumRoute
     }
 
     init(index: Int, track: Track, addedAt: String? = nil) {
@@ -66,21 +88,38 @@ struct TrackRow: Identifiable, Hashable, Sendable {
                   durationMs: track.durationMs, added: added, albumURI: track.albumURI)
     }
 
-    var artistNames: String { artists.map(\.name).joined(separator: ", ") }
-
     func withID(_ newID: Int) -> TrackRow {
         TrackRow(
-            index: newID, uri: uri, name: name, artists: artists, album: album,
-            durationMs: durationMs, popularity: popularity, added: addedDate,
-            isPlayable: isPlayable, albumURI: albumRoute.flatMap { route in
-                if case .album(let id) = route { "spotify:album:\(id)" } else { nil }
-            }
+            id: newID, uri: uri, name: name, artists: artists, artistNames: artistNames,
+            album: album, durationMs: durationMs, duration: duration, popularity: popularity,
+            addedDate: addedDate, added: added, isPlayable: isPlayable, albumRoute: albumRoute
         )
     }
 
-    /// "3:07".
+    /// "3:07". Pure integer arithmetic avoids `FormatStyle` allocation per row.
     static func format(ms: Int) -> String {
-        Duration.milliseconds(max(ms, 0)).formatted(.time(pattern: .minuteSecond))
+        let totalSeconds = max(ms, 0) / 1000
+        let minutes = totalSeconds / 60
+        let seconds = totalSeconds % 60
+        return seconds < 10 ? "\(minutes):0\(seconds)" : "\(minutes):\(seconds)"
+    }
+
+    private static func joinArtists(_ artists: [Artist]) -> String {
+        switch artists.count {
+        case 0: return ""
+        case 1: return artists[0].name
+        default:
+            var result = artists[0].name
+            for artist in artists.dropFirst() {
+                result += ", "
+                result += artist.name
+            }
+            return result
+        }
+    }
+
+    private static func formatDate(_ date: Date) -> String {
+        dateFormatterLock.withLock { shortDateFormatter.string(from: date) }
     }
 
     /// "5 hr 3 min", "42 min", or "35 sec".
@@ -99,6 +138,13 @@ struct TrackRow: Identifiable, Hashable, Sendable {
     }
 
     private nonisolated(unsafe) static let isoParser = ISO8601DateFormatter()
+    private static let dateFormatterLock = NSLock()
+    private static let shortDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .short
+        formatter.timeStyle = .none
+        return formatter
+    }()
 }
 
 extension TrackRow.Artist {
@@ -131,6 +177,19 @@ final class TrackList {
     }
 
     var rows: [TrackRow] { pages.items }
+
+    private var cachedDurationRevision = -1
+    private var cachedTotalDurationMs = 0
+
+    /// Cached sum of loaded rows' durations, recomputed only when `pages.revision` changes.
+    var totalDurationMs: Int {
+        let rev = pages.revision
+        if cachedDurationRevision != rev {
+            cachedTotalDurationMs = pages.items.reduce(0) { $0 + $1.durationMs }
+            cachedDurationRevision = rev
+        }
+        return cachedTotalDurationMs
+    }
 }
 
 extension TrackList {

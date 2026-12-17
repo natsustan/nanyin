@@ -30,7 +30,17 @@ struct TrackTable: NSViewRepresentable {
 
     static let reorderPasteboardType = NSPasteboard.PasteboardType("com.cosmoss.nanyin.track-row")
 
+    struct DataRevision: Equatable {
+        let source: ObjectIdentifier
+        let revision: Int
+        let custom: Bool
+    }
+
     let rows: [TrackRow]
+    /// Monotonic revision scoped to a data source so `updateNSView` can skip
+    /// O(N) deep array comparisons on unrelated state updates without colliding
+    /// across different track lists.
+    var rowsRevision: DataRevision? = nil
     let playingURIs: Set<String>
     var isPlaybackActive = true
     /// Changes whenever any star changes.
@@ -57,8 +67,9 @@ struct TrackTable: NSViewRepresentable {
         table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         table.style = .plain
         table.focusRingType = .none
-        for column in columns {
-            let tableColumn = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(column.rawValue))
+        for (index, column) in columns.enumerated() {
+            let identifier = NSUserInterfaceItemIdentifier(column.rawValue)
+            let tableColumn = NSTableColumn(identifier: identifier)
             tableColumn.title = column.title
             tableColumn.headerCell = GraphiteHeaderCell(textCell: column.title)
             switch column {
@@ -72,6 +83,7 @@ struct TrackTable: NSViewRepresentable {
             }
             tableColumn.resizingMask = column.isFixed ? [] : [.userResizingMask, .autoresizingMask]
             table.addTableColumn(tableColumn)
+            context.coordinator.columnIndices[identifier] = index
         }
         table.dataSource = context.coordinator
         table.delegate = context.coordinator
@@ -102,17 +114,33 @@ struct TrackTable: NSViewRepresentable {
         let wasPlaying = coordinator.playingURIs
         let wasActive = coordinator.isPlaybackActive
         let starsChanged = coordinator.starsVersion != starsVersion
+        let rowsChanged: Bool = if let rowsRevision, coordinator.rowsRevision == rowsRevision, old.count == rows.count {
+            false
+        } else {
+            old != rows
+        }
         coordinator.rows = rows
+        coordinator.rowsRevision = rowsRevision
         coordinator.playingURIs = playingURIs
         coordinator.isPlaybackActive = isPlaybackActive
         coordinator.starsVersion = starsVersion
-        if old != rows {
-            // Rows read through the session carry no popularity.
-            table.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier(Column.popularity.rawValue))?
-                .isHidden = !rows.contains { $0.popularity != nil }
-            guard rows.count > old.count, rows.starts(with: old) else { return table.reloadData() }
-            // A page arrived: add its rows, leave the visible ones be.
-            table.insertRows(at: IndexSet(old.count ..< rows.count), withAnimation: [])
+        if rowsChanged {
+            let isAppend = rows.count > old.count
+                && (old.isEmpty || (rows[0].id == old[0].id && rows[old.count - 1].id == old[old.count - 1].id && rows.starts(with: old)))
+            if isAppend {
+                if !coordinator.hasPopularity {
+                    coordinator.hasPopularity = rows[old.count...].contains { $0.popularity != nil }
+                }
+                table.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier(Column.popularity.rawValue))?
+                    .isHidden = !coordinator.hasPopularity
+                // A page arrived: add its rows, leave the visible ones be.
+                table.insertRows(at: IndexSet(old.count ..< rows.count), withAnimation: [])
+            } else {
+                coordinator.hasPopularity = rows.contains { $0.popularity != nil }
+                table.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier(Column.popularity.rawValue))?
+                    .isHidden = !coordinator.hasPopularity
+                return table.reloadData()
+            }
         }
         // Redraw the rows on screen that changed: every column of the rows
         // that start or stop playing (green), the stars of all of them.
@@ -125,9 +153,11 @@ struct TrackTable: NSViewRepresentable {
                 ? wasPlaying.union(playingURIs)
                 : wasPlaying.symmetricDifference(playingURIs)
             let changed = onScreen.filter { affected.contains(rows[$0].uri) }
-            table.reloadData(forRowIndexes: IndexSet(changed), columnIndexes: IndexSet(integersIn: 0 ..< table.numberOfColumns))
+            if !changed.isEmpty {
+                table.reloadData(forRowIndexes: IndexSet(changed), columnIndexes: IndexSet(integersIn: 0 ..< table.numberOfColumns))
+            }
         }
-        if starsChanged, let star = columns.firstIndex(of: .star) {
+        if starsChanged, let star = columns.firstIndex(of: .star), !onScreen.isEmpty {
             table.reloadData(forRowIndexes: onScreen, columnIndexes: [star])
         }
     }
@@ -135,6 +165,9 @@ struct TrackTable: NSViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
         var rows: [TrackRow] = []
+        var rowsRevision: DataRevision?
+        var hasPopularity = false
+        var columnIndices: [NSUserInterfaceItemIdentifier: Int] = [:]
         var playingURIs: Set<String> = []
         var isPlaybackActive = true
         var starsVersion = 0
@@ -151,34 +184,52 @@ struct TrackTable: NSViewRepresentable {
             return view
         }
 
+        fileprivate func starImage(forRow row: Int, hovered: Bool) -> NSImage? {
+            guard rows.indices.contains(row) else { return nil }
+            let track = rows[row]
+            let isPlaying = playingURIs.contains(track.uri)
+            let star = actions.isStarred(track).flatMap { $0 ? SymbolCell.starred : SymbolCell.unstarred }
+            let indicator = isPlaybackActive ? SymbolCell.speaker : SymbolCell.pausedSpeaker
+            return isPlaying && !hovered ? indicator : star
+        }
+
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
             guard let tableColumn, let column = Column(rawValue: tableColumn.identifier.rawValue) else { return nil }
             let track = rows[row]
             let isPlaying = playingURIs.contains(track.uri)
             let hover = (tableView as? TrackTableView)?.hovered
-            let hovered = hover?.row == row && hover?.column == tableView.column(withIdentifier: tableColumn.identifier)
+            let colIndex = columnIndices[tableColumn.identifier] ?? tableView.column(withIdentifier: tableColumn.identifier)
+            let hovered = hover?.row == row && hover?.column == colIndex
             switch column {
             case .star:
                 // The speaker takes the playing row's star, as in the 2010
                 // client; the star shows again under the pointer to be clicked.
                 let view = reuse(tableView, "symbol") { SymbolCell() }
-                let star = actions.isStarred(track).flatMap { $0 ? SymbolCell.starred : SymbolCell.unstarred }
-                let indicator = isPlaybackActive ? SymbolCell.speaker : SymbolCell.pausedSpeaker
-                view.image = isPlaying && !hovered ? indicator : star
+                view.image = starImage(forRow: row, hovered: hovered)
                 return view
             case .popularity:
                 let view = reuse(tableView, "popularity") { PopularityCell() }
                 view.popularity = track.popularity
                 return view
             case .track, .artist, .album, .time, .added:
-                let parts: [TextCell.Part] = switch column {
-                case .track: [.init(track.name)]
-                case .artist: track.artists.enumerated().flatMap { index, artist in
-                    (index > 0 ? [TextCell.Part(", ")] : []) + [.init(artist.name, link: artist.route)]
-                }
-                case .album: [.init(track.album, link: track.albumRoute)]
-                case .time: [.init(track.duration)]
-                default: [.init(track.added)]
+                let parts: [TextCell.Part]
+                switch column {
+                case .track:
+                    parts = [.init(track.name)]
+                case .artist:
+                    var list: [TextCell.Part] = []
+                    list.reserveCapacity(max(0, track.artists.count * 2 - 1))
+                    for (index, artist) in track.artists.enumerated() {
+                        if index > 0 { list.append(.init(", ")) }
+                        list.append(.init(artist.name, link: artist.route))
+                    }
+                    parts = list
+                case .album:
+                    parts = [.init(track.album, link: track.albumRoute)]
+                case .time:
+                    parts = [.init(track.duration)]
+                default:
+                    parts = [.init(track.added)]
                 }
                 let view = reuse(tableView, "text") { TextCell() }
                 view.set(parts, tone: isPlaying ? .playing : track.isPlayable ? .normal : .unplayable,
@@ -431,14 +482,33 @@ final class TrackTableView: NSTableView {
         }
     }
 
-    /// Moves the hover, redrawing the cell it leaves and the one it enters.
+    /// Moves the hover by updating the two affected visible cells in place,
+    /// avoiding `reloadData(forRowIndexes:columnIndexes:)` during 120 Hz scroll.
     private func hover(at point: NSPoint?) {
         let spot = point.flatMap(spot(at:))
         guard spot != hovered else { return }
         let left = hovered
         hovered = spot
-        for changed in [left, spot].compactMap(\.self) where changed.row < numberOfRows {
-            reloadData(forRowIndexes: [changed.row], columnIndexes: [changed.column])
+        if let left, left.row < numberOfRows {
+            let sameCell = spot?.row == left.row && spot?.column == left.column
+            updateHoverCell(at: left, activePart: sameCell ? spot?.part : nil, isHovered: sameCell)
+            if sameCell { return }
+        }
+        if let spot, spot.row < numberOfRows {
+            updateHoverCell(at: spot, activePart: spot.part, isHovered: true)
+        }
+    }
+
+    private func updateHoverCell(at spot: Spot, activePart: Int?, isHovered: Bool) {
+        switch view(atColumn: spot.column, row: spot.row, makeIfNecessary: false) {
+        case let cell as TextCell:
+            cell.setHovered(isHovered ? activePart : nil)
+        case let cell as SymbolCell:
+            if let coordinator = delegate as? TrackTable.Coordinator {
+                cell.image = coordinator.starImage(forRow: spot.row, hovered: isHovered)
+            }
+        default:
+            break
         }
     }
 
@@ -469,7 +539,11 @@ final class TrackTableView: NSTableView {
 
 final class ZebraRowView: NSTableRowView {
     static let identifier = NSUserInterfaceItemIdentifier("zebra")
-    var index = 0 { didSet { needsDisplay = true } }
+    var index = 0 {
+        didSet {
+            if (index & 1) != (oldValue & 1) { needsDisplay = true }
+        }
+    }
 
     private static let selection = NSGradient(starting: Theme.nsSelectionTop, ending: Theme.nsSelectionBottom)
     private static let inactiveSelection = NSGradient(starting: Theme.ns(0x5A5A5A), ending: Theme.ns(0x4A4A4A))
@@ -522,6 +596,23 @@ private final class TextCell: NSView {
     private static let ellipsis = NSAttributedString(string: "…", attributes: [.font: font]).size().width
     private static let leftAligned = paragraph(.left)
     private static let rightAligned = paragraph(.right)
+    private static let normalLeft: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: Tone.normal.color, .paragraphStyle: leftAligned]
+    private static let normalRight: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: Tone.normal.color, .paragraphStyle: rightAligned]
+    private static let playingLeft: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: Tone.playing.color, .paragraphStyle: leftAligned]
+    private static let playingRight: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: Tone.playing.color, .paragraphStyle: rightAligned]
+    private static let unplayableLeft: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: Tone.unplayable.color, .paragraphStyle: leftAligned]
+    private static let unplayableRight: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: Tone.unplayable.color, .paragraphStyle: rightAligned]
+
+    private static func attributes(tone: Tone, alignRight: Bool) -> [NSAttributedString.Key: Any] {
+        switch (tone, alignRight) {
+        case (.normal, false): normalLeft
+        case (.normal, true): normalRight
+        case (.playing, false): playingLeft
+        case (.playing, true): playingRight
+        case (.unplayable, false): unplayableLeft
+        case (.unplayable, true): unplayableRight
+        }
+    }
 
     private static func paragraph(_ alignment: NSTextAlignment) -> NSParagraphStyle {
         let style = NSMutableParagraphStyle()
@@ -531,33 +622,66 @@ private final class TextCell: NSView {
     }
 
     private var parts: [Part] = []
+    private var partRanges: [NSRange] = []
+    private var hasLinks = false
+    private var hoveredPart: Int?
     private var alignRight = false
-    private var text = NSAttributedString()
-    /// Where each part ends, from the text's start.
+    private var text = NSMutableAttributedString()
+    /// Where each part ends, from the text's start (only measured when `hasLinks` is true).
     private var ends: [CGFloat] = []
 
     override var isFlipped: Bool { true }
 
     func set(_ parts: [Part], tone: Tone, alignRight: Bool = false, hovered: Int? = nil) {
+        let hadLinks = hasLinks
+        let newHasLinks = !alignRight && parts.contains { $0.link != nil }
         self.parts = parts
         self.alignRight = alignRight
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: Self.font, .foregroundColor: tone.color, .paragraphStyle: alignRight ? Self.rightAligned : Self.leftAligned,
-        ]
-        let text = NSMutableAttributedString()
-        ends = []
-        for (index, part) in parts.enumerated() {
-            let run = NSAttributedString(string: part.text, attributes: attributes)
-            ends.append((ends.last ?? 0) + run.size().width)
-            text.append(run)
-            if index == hovered {
-                text.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue,
-                                  range: NSRange(location: text.length - run.length, length: run.length))
+        self.hasLinks = newHasLinks
+        self.hoveredPart = hovered
+        let attrs = Self.attributes(tone: tone, alignRight: alignRight)
+
+        if !newHasLinks && parts.count == 1 {
+            // Fast path for Track / Time / Added columns: zero CoreText measurement.
+            text = NSMutableAttributedString(string: parts[0].text, attributes: attrs)
+            partRanges.removeAll(keepingCapacity: true)
+            ends.removeAll(keepingCapacity: true)
+        } else {
+            let built = NSMutableAttributedString()
+            partRanges.removeAll(keepingCapacity: true)
+            ends.removeAll(keepingCapacity: true)
+            for (index, part) in parts.enumerated() {
+                let run = NSAttributedString(string: part.text, attributes: attrs)
+                let start = built.length
+                built.append(run)
+                let range = NSRange(location: start, length: run.length)
+                partRanges.append(range)
+                if newHasLinks {
+                    ends.append((ends.last ?? 0) + run.size().width)
+                }
+                if index == hovered {
+                    built.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: range)
+                }
             }
+            text = built
         }
-        self.text = text
         needsDisplay = true
-        window?.invalidateCursorRects(for: self)
+        if newHasLinks || hadLinks {
+            window?.invalidateCursorRects(for: self)
+        }
+    }
+
+    /// Updates underline state on hover without re-measuring or invalidating cursor rects.
+    func setHovered(_ newHovered: Int?) {
+        guard hoveredPart != newHovered else { return }
+        if let old = hoveredPart, partRanges.indices.contains(old) {
+            text.removeAttribute(.underlineStyle, range: partRanges[old])
+        }
+        hoveredPart = newHovered
+        if let newHovered, partRanges.indices.contains(newHovered) {
+            text.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: partRanges[newHovered])
+        }
+        needsDisplay = true
     }
 
     func route(_ part: Int) -> Route? { parts.indices.contains(part) ? parts[part].link : nil }
@@ -575,7 +699,7 @@ private final class TextCell: NSView {
     /// The links' spans on screen, by part: nothing past where a truncated
     /// line's ellipsis begins.
     private var linkSpans: [(part: Int, span: ClosedRange<CGFloat>)] {
-        guard !alignRight else { return [] }
+        guard hasLinks, !alignRight else { return [] }
         let rect = textRect
         let shown = (ends.last ?? 0) <= rect.width ? rect.maxX : rect.maxX - Self.ellipsis
         return parts.indices.compactMap { index in
@@ -629,7 +753,11 @@ private final class SymbolCell: NSView {
 
 /// Spotify's popularity meter: a row of thin bars, lit up to the value.
 private final class PopularityCell: NSView {
-    var popularity: Int? { didSet { needsDisplay = true } }
+    var popularity: Int? {
+        didSet {
+            if popularity != oldValue { needsDisplay = true }
+        }
+    }
     private static let bars = 12
     private static let lit = Theme.ns(0xBDBDBD)
     private static let unlit = Theme.ns(0x555555)

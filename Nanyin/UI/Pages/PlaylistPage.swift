@@ -168,7 +168,7 @@ struct PlaylistPage: View {
     private var detail: String {
         let count = list.pages.total.map { $0 == 1 ? "1 track" : "\($0) tracks" }
         let totalDuration: String? = if !list.pages.hasMore, !list.rows.isEmpty {
-            TrackRow.formatTotal(ms: list.rows.reduce(0) { $0 + $1.durationMs })
+            TrackRow.formatTotal(ms: list.totalDurationMs)
         } else {
             nil
         }

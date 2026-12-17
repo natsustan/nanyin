@@ -511,8 +511,12 @@ final class Library {
     private static func reindexAfterRemoval(in list: TrackList, removedIDs: [Int]) {
         guard !removedIDs.isEmpty else { return }
         let sortedRemoved = removedIDs.sorted()
+        var shift = 0
+        let count = sortedRemoved.count
         let updated = list.rows.map { row in
-            let shift = sortedRemoved.prefix { $0 < row.id }.count
+            while shift < count && sortedRemoved[shift] < row.id {
+                shift += 1
+            }
             return shift > 0 ? row.withID(row.id - shift) : row
         }
         list.pages.replaceItems(updated)

@@ -19,6 +19,15 @@ struct FilterableTrackList<ExtraControls: View>: View {
     @State private var reachedFilteredEnd = false
     @State private var sort: PlaylistSort = .custom
     @State private var sortAscending = true
+    @State private var cachedCustomRows: [TrackRow] = []
+    @State private var customRevision = 0
+
+    private struct DisplayKey: Equatable {
+        let revision: Int
+        let filter: String
+        let sort: PlaylistSort
+        let ascending: Bool
+    }
 
     /// Caps automatic page fetches per filter session so a non-matching query
     /// on a huge library cannot fire an unbounded burst of Web API calls.
@@ -26,13 +35,34 @@ struct FilterableTrackList<ExtraControls: View>: View {
 
     var body: some View {
         let pages = list.pages
-        let displayed = displayedRows
+        let displayKey = DisplayKey(
+            revision: pages.revision,
+            filter: activeFilter,
+            sort: sort,
+            ascending: sortAscending
+        )
+        let displayed = isCustomView ? cachedCustomRows : pages.items
+        let displayedRevision = TrackTable.DataRevision(
+            source: ObjectIdentifier(pages),
+            revision: isCustomView ? customRevision : pages.revision,
+            custom: isCustomView
+        )
         let canAutoFetchMore = !activeFilter.isEmpty && pages.hasMore
             && autoPagesFetched < Self.maxAutoFilterPages
             && (displayed.count < 20 || reachedFilteredEnd)
 
         VStack(spacing: 0) {
-            actionBar(displayed: displayed)
+            FilterableTrackActionBar(
+                list: list,
+                contextURI: contextURI,
+                isCustomView: isCustomView,
+                activeFilter: activeFilter,
+                sort: $sort,
+                sortAscending: $sortAscending,
+                filter: $filter,
+                displayed: displayed,
+                extraControls: extraControls
+            )
             if !activeFilter.isEmpty && displayed.isEmpty {
                 if canAutoFetchMore {
                     PlaceholderText(
@@ -55,8 +85,13 @@ struct FilterableTrackList<ExtraControls: View>: View {
                     list: list,
                     columns: columns,
                     rowsOverride: isCustomView ? displayed : nil,
-                    playOverride: playDisplayed ? { row in
-                        app.player.play(rows: displayed, start: row, contextURI: contextURI)
+                    rowsRevision: displayedRevision,
+                    playOverride: isCustomView ? { row in
+                        if !activeFilter.isEmpty || !app.player.shuffle {
+                            app.player.play(rows: displayed, start: row, contextURI: contextURI)
+                        } else {
+                            app.player.play(row, in: list)
+                        }
                     } : nil,
                     onRowAppeared: isCustomView ? { index in
                         if index >= displayed.count - 20 {
@@ -73,6 +108,8 @@ struct FilterableTrackList<ExtraControls: View>: View {
                 )
             }
         }
+        .onAppear { recomputeDisplayed() }
+        .onChange(of: displayKey) { _, _ in recomputeDisplayed() }
         .task(id: canAutoFetchMore ? "\(activeFilter)|\(pages.items.count)" : "") {
             guard canAutoFetchMore else { return }
             autoPagesFetched += 1
@@ -98,13 +135,54 @@ struct FilterableTrackList<ExtraControls: View>: View {
         .onChange(of: displayed.count) { reachedFilteredEnd = false }
     }
 
-    private func actionBar(displayed: [TrackRow]) -> some View {
+    private var isCustomView: Bool {
+        !activeFilter.isEmpty || sort != .custom
+    }
+
+    private func recomputeDisplayed() {
+        guard isCustomView else {
+            if !cachedCustomRows.isEmpty { cachedCustomRows = [] }
+            return
+        }
+        let filtered: [TrackRow] = if activeFilter.isEmpty {
+            list.rows
+        } else {
+            list.rows.filter { row in
+                row.name.localizedStandardContains(activeFilter)
+                    || row.artistNames.localizedStandardContains(activeFilter)
+                    || row.album.localizedStandardContains(activeFilter)
+            }
+        }
+        cachedCustomRows = sort.ordered(filtered, ascending: sortAscending)
+        customRevision &+= 1
+    }
+}
+
+/// Isolated action bar so `app.player` updates (play/pause, track changes,
+/// shuffle) never invalidate `FilterableTrackList` or trigger re-sorting.
+private struct FilterableTrackActionBar<ExtraControls: View>: View {
+    @Environment(AppModel.self) private var app
+    let list: TrackList
+    let contextURI: String?
+    let isCustomView: Bool
+    let activeFilter: String
+    @Binding var sort: PlaylistSort
+    @Binding var sortAscending: Bool
+    @Binding var filter: String
+    let displayed: [TrackRow]
+    @ViewBuilder var extraControls: () -> ExtraControls
+
+    private var playDisplayed: Bool {
+        !activeFilter.isEmpty || (sort != .custom && !app.player.shuffle)
+    }
+
+    var body: some View {
         let player = app.player
         let controlsCurrent = contextURI != nil && !isCustomView && player.contextURI == contextURI && player.track != nil
         let isPlayingHere = controlsCurrent && player.isPlaying
         let canPlay = playDisplayed ? !displayed.isEmpty : (!list.rows.isEmpty || (list.pages.total ?? 1) > 0)
 
-        return HStack(spacing: 8) {
+        HStack(spacing: 8) {
             Button {
                 if controlsCurrent {
                     player.togglePlayPause()
@@ -138,57 +216,32 @@ struct FilterableTrackList<ExtraControls: View>: View {
             DarkFilterField(text: $filter, prompt: "Filter")
                 .frame(minWidth: 72, idealWidth: 160, maxWidth: 170)
 
-            sortMenu
+            Menu {
+                ForEach(PlaylistSort.allCases, id: \.self) { option in
+                    Button {
+                        if sort == option {
+                            if option != .custom { sortAscending.toggle() }
+                        } else {
+                            sort = option
+                            sortAscending = option.defaultAscending
+                        }
+                    } label: {
+                        Text(sort == option ? "✓ \(option.buttonLabel(ascending: sortAscending))" : option.label)
+                    }
+                }
+            } label: {
+                Text(sort.buttonLabel(ascending: sortAscending))
+                    .font(AquaFont.bold(11))
+            }
+            .menuStyle(.button)
+            .buttonStyle(GraphiteActionButtonStyle())
+            .fixedSize()
         }
         .padding(.horizontal, 10)
         .frame(height: 28)
         .background(Theme.graphite)
         .hairline(.top, Theme.graphiteHighlight)
         .hairline(.bottom, Theme.graphiteEdge)
-    }
-
-    private var sortMenu: some View {
-        Menu {
-            ForEach(PlaylistSort.allCases, id: \.self) { option in
-                Button {
-                    if sort == option {
-                        if option != .custom { sortAscending.toggle() }
-                    } else {
-                        sort = option
-                        sortAscending = option.defaultAscending
-                    }
-                } label: {
-                    Text(sort == option ? "✓ \(option.buttonLabel(ascending: sortAscending))" : option.label)
-                }
-            }
-        } label: {
-            Text(sort.buttonLabel(ascending: sortAscending))
-                .font(AquaFont.bold(11))
-        }
-        .menuStyle(.button)
-        .buttonStyle(GraphiteActionButtonStyle())
-        .fixedSize()
-    }
-
-    private var isCustomView: Bool {
-        !activeFilter.isEmpty || sort != .custom
-    }
-
-    private var playDisplayed: Bool {
-        !activeFilter.isEmpty || (sort != .custom && !app.player.shuffle)
-    }
-
-    private var displayedRows: [TrackRow] {
-        let filtered: [TrackRow] = if activeFilter.isEmpty {
-            list.rows
-        } else {
-            list.rows.filter { row in
-                row.name.localizedStandardContains(activeFilter)
-                    || row.artistNames.localizedStandardContains(activeFilter)
-                    || row.album.localizedStandardContains(activeFilter)
-            }
-        }
-        return sort.ordered(filtered, ascending: sortAscending)
     }
 }
 
@@ -208,6 +261,7 @@ struct TrackListTable: View {
     let list: TrackList
     var columns = TrackTable.Column.standard
     var rowsOverride: [TrackRow]? = nil
+    var rowsRevision: TrackTable.DataRevision? = nil
     var playOverride: ((TrackRow) -> Void)? = nil
     var onRowAppeared: ((Int) -> Void)? = nil
     var editablePlaylist: Playlist? = nil
@@ -218,6 +272,7 @@ struct TrackListTable: View {
         let stars = app.stars
         TrackTable(
             rows: rowsOverride ?? list.rows,
+            rowsRevision: rowsRevision ?? (rowsOverride == nil ? .init(source: ObjectIdentifier(list.pages), revision: list.pages.revision, custom: false) : nil),
             playingURIs: player.playingURIs,
             isPlaybackActive: player.isPlaying,
             starsVersion: stars.version,
