@@ -177,7 +177,8 @@ struct CoverImage: View {
     var fallbackSymbol: String?
 
     var body: some View {
-        let art = Artwork(url: url, placeholder: Theme.vinylBackground) {
+        let pixelSize = Int((size ?? 192) * 2)
+        let art = Artwork(url: url, placeholder: Theme.vinylBackground, maxPixelSize: pixelSize) {
             if let fallbackSymbol {
                 Image(systemName: fallbackSymbol)
                     .font(.system(size: (size ?? 140) * 0.32, weight: .light))
@@ -248,11 +249,14 @@ struct VinylPlaceholder: View {
 struct Artwork<Fallback: View>: View {
     let url: URL?
     let placeholder: Color
+    var maxPixelSize: Int = 384
     @ViewBuilder var fallback: () -> Fallback
     @State private var loaded: (url: URL, image: NSImage)?
 
     var body: some View {
-        let image = url.flatMap { url in loaded?.url == url ? loaded?.image : ImageLoader.shared.cached(url) }
+        let image = url.flatMap { url in
+            loaded?.url == url ? loaded?.image : ImageLoader.shared.cached(url, maxPixelSize: maxPixelSize)
+        }
         Group {
             if let image {
                 Image(nsImage: image).resizable().aspectRatio(contentMode: .fill)
@@ -264,15 +268,18 @@ struct Artwork<Fallback: View>: View {
             }
         }
         .task(id: url) {
-            guard let url, ImageLoader.shared.cached(url) == nil, let image = await ImageLoader.shared.image(url) else { return }
+            guard let url,
+                  ImageLoader.shared.cached(url, maxPixelSize: maxPixelSize) == nil,
+                  let image = await ImageLoader.shared.image(url, maxPixelSize: maxPixelSize)
+            else { return }
             loaded = (url, image)
         }
     }
 }
 
 extension Artwork where Fallback == EmptyView {
-    init(url: URL?, placeholder: Color) {
-        self.init(url: url, placeholder: placeholder, fallback: { EmptyView() })
+    init(url: URL?, placeholder: Color, maxPixelSize: Int = 384) {
+        self.init(url: url, placeholder: placeholder, maxPixelSize: maxPixelSize, fallback: { EmptyView() })
     }
 }
 

@@ -562,7 +562,7 @@ private struct NowPlayingCover: View {
                         .frame(maxWidth: maxArtworkHeight, maxHeight: maxArtworkHeight)
                         .aspectRatio(1, contentMode: .fit)
                         .overlay {
-                            Artwork(url: track.coverURL, placeholder: Theme.vinylBackground) {
+                            Artwork(url: track.coverURL, placeholder: Theme.vinylBackground, maxPixelSize: 640) {
                                 VinylPlaceholder(insetRatio: 0.09)
                             }
                         }
