@@ -6,7 +6,7 @@ import SwiftUI
 /// management, and diagnostics.
 struct SettingsView: View {
     @Environment(AppModel.self) private var app
-    @State private var selectedTab: Tab = .general
+    @State private var selectedTab: Tab = Tab.offered[0]
     @State private var handlesLinks = SpotifyLinkHandler.isDefault
     @State private var linkHandlerError: String?
 
@@ -17,6 +17,9 @@ struct SettingsView: View {
         case storage = "Storage & Logs"
 
         var id: Self { self }
+
+        /// Notifications and `spotify:` links go to an app, not to a guest.
+        static let offered: [Tab] = Bundle.isStandalone ? allCases : [.playback, .network, .storage]
 
         var icon: String {
             switch self {
@@ -46,7 +49,7 @@ struct SettingsView: View {
             .background(Theme.content)
         }
         .frame(width: 470, height: 420)
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(Bundle.isStandalone ? .dark : nil)
         .onAppear {
             app.settings.refreshCacheSize()
             handlesLinks = SpotifyLinkHandler.isDefault
@@ -59,7 +62,7 @@ struct SettingsView: View {
 
     private var tabBar: some View {
         HStack(spacing: 6) {
-            ForEach(Tab.allCases) { tab in
+            ForEach(Tab.offered) { tab in
                 Button {
                     selectedTab = tab
                     if tab == .storage { app.settings.refreshCacheSize() }
@@ -267,7 +270,7 @@ struct SettingsView: View {
                     .buttonStyle(TexturedButtonStyle())
                     .disabled(settings.isClearingCache)
                 }
-                sectionNote("Nanyin caches up to 1 GB of recent audio and 512 MB of cover art locally.")
+                sectionNote("Nanyin caches up to 1 GB of recent audio and \(Bundle.isStandalone ? 512 : 256) MB of cover art locally.")
                 if let status = settings.cacheStatusMessage {
                     Text(status)
                         .font(AquaFont.regular(11.5))
@@ -308,7 +311,7 @@ struct SettingsView: View {
     }
 
     private var appVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        Bundle.nanyin.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
     }
 
     private func sectionHeading(_ title: String) -> some View {
@@ -322,5 +325,20 @@ struct SettingsView: View {
             .font(AquaFont.regular(11))
             .foregroundStyle(Theme.secondaryText)
             .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// The settings as a sheet, for a guest.
+struct SettingsSheet: View {
+    @Environment(\.closeSheet) private var closeSheet
+
+    var body: some View {
+        VStack(spacing: 0) {
+            SettingsView()
+            SheetFooter {
+                Button("Done") { closeSheet() }
+                    .keyboardShortcut(.cancelAction)
+            }
+        }
     }
 }

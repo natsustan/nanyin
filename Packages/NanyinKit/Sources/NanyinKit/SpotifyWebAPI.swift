@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 public enum WebAPIError: Error, Equatable, LocalizedError {
     /// Spotify asked to wait. Nothing is sent before `until`.
@@ -59,6 +60,7 @@ public actor SpotifyWebAPI {
     private var inFlight = 0
     private var waiting: [(id: UUID, continuation: CheckedContinuation<Void, any Error>)] = []
     private var cooldownUntil: Date?
+    private let suspended = Mutex(false)
 
     public init(
         auth: WebAPIAuth,
@@ -95,6 +97,17 @@ public actor SpotifyWebAPI {
         acceptLanguage = value.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// While it is suspended, no request begins, whoever asks: they fail as if
+    /// they were cancelled. Takes effect before this returns, because another
+    /// copy of Nanyin may go on right after it. What is on its way still arrives.
+    public nonisolated func setSuspended(_ isSuspended: Bool) {
+        suspended.withLock { $0 = isSuspended }
+    }
+
+    private func checkSuspension() throws {
+        if suspended.withLock({ $0 }) { throw CancellationError() }
+    }
+
     public var cooldown: Date? {
         guard let cooldownUntil, cooldownUntil > .now else { return nil }
         return cooldownUntil
@@ -126,15 +139,18 @@ public actor SpotifyWebAPI {
             request.httpBody = try encoder.encode(body)
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
+        try checkSuspension()
         if let cooldown { throw WebAPIError.rateLimited(until: cooldown) }
         try await enterSlot()
         defer { leaveSlot() }
         try Task.checkCancellation()
+        try checkSuspension()
         if let cooldown { throw WebAPIError.rateLimited(until: cooldown) }
 
         var token = try await accessToken()
         var (data, response) = try await perform(request, token: token)
         if response.statusCode == 401 {
+            try checkSuspension()
             token = try await auth.tokenAfterRejection(of: token)
             (data, response) = try await perform(request, token: token)
         }
@@ -203,6 +219,8 @@ public actor SpotifyWebAPI {
     }
 
     private func perform(_ request: URLRequest, token: String) async throws -> (Data, HTTPURLResponse) {
+        // Renewing the token may have taken a while.
+        try checkSuspension()
         var request = request
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         if !acceptLanguage.isEmpty {

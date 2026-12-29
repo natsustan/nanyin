@@ -4,7 +4,7 @@ import SwiftUI
 /// producers, each name opening its artist's page.
 struct CreditsSheet: View {
     @Environment(AppModel.self) private var app
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.closeSheet) private var closeSheet
     let credits: TrackCredits
 
     var body: some View {
@@ -13,19 +13,12 @@ struct CreditsSheet: View {
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Theme.content)
-            HStack {
-                Spacer()
-                Button("Done") { dismiss() }
-                    .buttonStyle(TexturedButtonStyle())
+            SheetFooter {
+                Button("Done") { closeSheet() }
                     .keyboardShortcut(.defaultAction)
             }
-            .padding(.horizontal, 12)
-            .frame(height: 38)
-            .background(Theme.graphite)
-            .hairline(.top, Theme.graphiteEdge)
         }
         .frame(width: 380, height: 440)
-        .preferredColorScheme(.dark)
     }
 
     @ViewBuilder private var content: some View {
@@ -55,7 +48,7 @@ struct CreditsSheet: View {
     }
 
     private func open(_ route: Route) {
-        dismiss()
+        closeSheet()
         app.navigator.go(to: route)
     }
 }

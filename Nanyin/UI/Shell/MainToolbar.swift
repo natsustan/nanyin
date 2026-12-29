@@ -2,29 +2,35 @@ import NanyinKit
 import SwiftUI
 
 /// The unified metal title bar and toolbar: traffic lights and the window
-/// title on top, history and search below.
+/// title on top, history and search below. As a guest, only the latter: the
+/// host draws the title bar.
 struct MainToolbar: View {
     @Environment(AppModel.self) private var app
+    @Environment(Embedding.self) private var embedding: Embedding?
     @Environment(\.appearsActive) private var appearsActive
+    @Environment(\.metal) private var metal
     @State private var query = ""
     @State private var debounce: Task<Void, Never>?
 
     static let height: CGFloat = 54
+    static let embeddedHeight: CGFloat = 34
 
     var body: some View {
         let navigator = app.navigator
         let showFull = app.showsLibrary
         ZStack(alignment: .top) {
-            TitleBarDragArea()
-            Text("Nanyin")
-                .font(AquaFont.regular(13))
-                .foregroundStyle(Theme.metalText.opacity(appearsActive ? 1 : 0.5))
-                .padding(.top, 4)
-                .allowsHitTesting(false)
-            TrafficLights()
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.leading, 8)
-                .padding(.top, 2)
+            if embedding == nil {
+                TitleBarDragArea()
+                Text("Nanyin")
+                    .font(AquaFont.regular(13))
+                    .foregroundStyle(Theme.metalText.opacity(appearsActive ? 1 : 0.5))
+                    .padding(.top, 4)
+                    .allowsHitTesting(false)
+                TrafficLights()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, 8)
+                    .padding(.top, 2)
+            }
             // Same height and controls during setup, only disabled, so the
             // window keeps its shape when the library takes over.
             HStack(spacing: 10) {
@@ -50,10 +56,10 @@ struct MainToolbar: View {
             .frame(maxHeight: .infinity, alignment: .bottom)
             .padding(.bottom, 1)
         }
-        .frame(height: Self.height)
-        .background(Theme.metal(active: appearsActive))
+        .frame(height: embedding == nil ? Self.height : Self.embeddedHeight)
+        .background(MetalSurface(surface: \.toolbar, isTextured: true))
         .hairline(.top, .white.opacity(0.7))
-        .hairline(.bottom, Theme.metalEdge)
+        .hairline(.bottom, Color(nsColor: metal.edge))
         .onChange(of: showFull) { _, visible in
             if !visible {
                 debounce?.cancel()

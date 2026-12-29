@@ -413,9 +413,9 @@ final class PlaybackSession {
     }
 
     private static var deviceID: String {
-        if let id = UserDefaults.standard.string(forKey: deviceIDKey) { return id }
+        if let id = UserDefaults.nanyin.string(forKey: deviceIDKey) { return id }
         let id = (0 ..< 20).map { _ in String(format: "%02x", UInt8.random(in: .min ... .max)) }.joined()
-        UserDefaults.standard.set(id, forKey: deviceIDKey)
+        UserDefaults.nanyin.set(id, forKey: deviceIDKey)
         return id
     }
 

@@ -66,7 +66,7 @@ final class Account {
         didSet {
             let cleaned = clientID.trimmingCharacters(in: .whitespacesAndNewlines)
             if cleaned != clientID { clientID = cleaned }
-            UserDefaults.standard.set(cleaned, forKey: Self.clientIDKey)
+            UserDefaults.nanyin.set(cleaned, forKey: Self.clientIDKey)
         }
     }
 
@@ -93,17 +93,20 @@ final class Account {
         transport: HTTPTransport = .shared,
         acceptLanguage: String = MetadataLanguage.system.acceptLanguageHeader()
     ) {
-        let saved = UserDefaults.standard.string(forKey: Self.clientIDKey) ?? ""
+        let saved = UserDefaults.nanyin.string(forKey: Self.clientIDKey) ?? ""
         clientID = saved.trimmingCharacters(in: .whitespacesAndNewlines)
         oauth = SpotifyOAuth(transport: transport)
         auth = WebAPIAuth(store: secrets, oauth: oauth)
-        api = SpotifyWebAPI(auth: auth, transport: transport, acceptLanguage: acceptLanguage)
+        api = SpotifyWebAPI(
+            auth: auth, transport: transport, cooldownStore: DefaultsCooldownStore(defaults: .nanyin),
+            acceptLanguage: acceptLanguage)
     }
 
     /// Restores a saved grant: one profile request, no browser. At launch,
     /// and as the explicit retry after a transient failure. Runs as the
     /// sign-in task, so `cancelSignIn` stops it.
     func retrySavedSignIn() {
+        api.setSuspended(false)
         signInTask?.cancel()
         signInTask = Task { await restore() }
     }
@@ -176,10 +179,21 @@ final class Account {
             } catch OAuthError.unknownClient {
                 state = .failed(.unknownClient, canRetrySaved: false)
             } catch {
+                guard !Task.isCancelled else { return }
                 let hasSaved = await auth.isSignedIn
                 state = .failed(.other(error.localizedDescription), canRetrySaved: hasSaved)
             }
         }
+    }
+
+    /// Another copy of Nanyin takes over. The grant stays for coming back,
+    /// which `retrySavedSignIn` does. Until then nothing is asked of the Web
+    /// API, not even the rest of a long change to a playlist.
+    func suspend() {
+        api.setSuspended(true)
+        signInTask?.cancel()
+        signInTask = nil
+        state = .restoring
     }
 
     func cancelSignIn() {
@@ -224,15 +238,15 @@ final class Account {
     }
 
     private static func loadCachedProfile() -> UserProfile? {
-        guard let data = UserDefaults.standard.data(forKey: cachedProfileKey) else { return nil }
+        guard let data = UserDefaults.nanyin.data(forKey: cachedProfileKey) else { return nil }
         return try? JSONDecoder().decode(UserProfile.self, from: data)
     }
 
     private static func saveCachedProfile(_ profile: UserProfile?) {
         if let profile, let data = try? JSONEncoder().encode(profile) {
-            UserDefaults.standard.set(data, forKey: cachedProfileKey)
+            UserDefaults.nanyin.set(data, forKey: cachedProfileKey)
         } else {
-            UserDefaults.standard.removeObject(forKey: cachedProfileKey)
+            UserDefaults.nanyin.removeObject(forKey: cachedProfileKey)
         }
     }
 }

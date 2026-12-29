@@ -103,7 +103,7 @@ final class Player {
 
     private static let volumeKey = "PlaybackVolume"
     static var savedVolume: UInt16 {
-        let saved = UserDefaults.standard.object(forKey: volumeKey) as? Int
+        let saved = UserDefaults.nanyin.object(forKey: volumeKey) as? Int
         return UInt16(clamping: saved ?? Int(Double(UInt16.max) * 0.7))
     }
 
@@ -242,6 +242,13 @@ final class Player {
     func pause() { setPlaying(false, .pause) }
     func togglePlayPause() { setPlaying(!isPlaying, .playPause) }
 
+    /// Also pauses a song that is still loading, before it can be heard.
+    func hush() {
+        guard isPlaying || isLoading, !playingElsewhere, send(.pause) else { return }
+        isPlaying = false
+        position = position.continued(advancing: false)
+    }
+
     private func setPlaying(_ playing: Bool, _ command: CoreCommand) {
         guard let track, playing != isPlaying else { return }
         if playing, var resume = resumePoint {
@@ -291,7 +298,7 @@ final class Player {
         if final {
             volumeDrag = nil
             volumeEchoIgnoreUntil = now.addingTimeInterval(0.4)
-            UserDefaults.standard.set(Int(value), forKey: Self.volumeKey)
+            UserDefaults.nanyin.set(Int(value), forKey: Self.volumeKey)
             send(.volume(value))
         } else if now.timeIntervalSince(drag.lastSent) >= 0.15 {
             volumeDrag = (lastSent: now, pending: nil)
@@ -441,7 +448,7 @@ final class Player {
                 volume = value
                 isMuted = value == 0
                 if value > 0 { unmutedVolume = value }
-                UserDefaults.standard.set(Int(value), forKey: Self.volumeKey)
+                UserDefaults.nanyin.set(Int(value), forKey: Self.volumeKey)
             }
         case .shuffle(let on):
             if Awaited.accepts(on, awaiting: &awaitedShuffle) { shuffle = on }

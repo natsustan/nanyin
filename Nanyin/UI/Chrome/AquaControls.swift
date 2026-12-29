@@ -246,7 +246,6 @@ struct GraphiteHeader<Content: View>: View {
 /// The shared 24-pt brushed-metal sub-bar spanning the top of the sidebar,
 /// top-level library pages, What's New tabs, and lyrics pane.
 struct MetalSubBar<Content: View>: View {
-    @Environment(\.appearsActive) private var appearsActive
     @ViewBuilder var content: Content
 
     var body: some View {
@@ -254,7 +253,7 @@ struct MetalSubBar<Content: View>: View {
             .frame(maxWidth: .infinity)
             .frame(height: Theme.subBarHeight)
             .background {
-                Theme.subBar(active: appearsActive)
+                MetalSurface(surface: \.subBar)
                     .hairline(.top, Theme.subBarHighlight)
                     .hairline(.bottom, Theme.divider)
             }

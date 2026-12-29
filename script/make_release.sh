@@ -8,8 +8,9 @@
 #
 # With --notarize: the app and the DMG are notarized by Apple and stapled,
 # and Sparkle's update archive and signed appcast are written to
-# dist/updates/. Publishing is a separate, deliberate step: upload the DMG
-# and everything new in dist/updates/ to the GitHub release v<version>.
+# dist/updates/. Nanyin for Lody X goes to dist/desktop/. Publishing is a
+# separate, deliberate step: upload the DMG and everything new in
+# dist/updates/ and dist/desktop/ to the GitHub release v<version>.
 #
 #   NANYIN_NOTARY_PROFILE  notarytool Keychain profile (default: notarization)
 #   NANYIN_SPARKLE_ACCOUNT Keychain account of Sparkle's EdDSA key (default: nanyin)
@@ -29,9 +30,9 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP="$ROOT_DIR/build/DerivedData/Build/Products/Release/Nanyin.app"
 DIST="$ROOT_DIR/dist"
 UPDATES="$DIST/updates"
-NOTARY_PROFILE="${NANYIN_NOTARY_PROFILE:-notarization}"
 SPARKLE_ACCOUNT="${NANYIN_SPARKLE_ACCOUNT:-nanyin}"
 REPO_URL="https://github.com/natsustan/nanyin"
+source "$ROOT_DIR/script/notarize.sh"
 
 # Regenerate first: a project made before the last version bump would still
 # build the old MARKETING_VERSION.
@@ -69,19 +70,6 @@ if $NOTARIZE && [[ -e "$UPDATES/Nanyin-$VERSION.zip" ]]; then
     exit 1
 fi
 
-# notarytool exits 0 even when Apple refuses the submission; read the status.
-notarize() {
-    local result id status
-    result="$(xcrun notarytool submit "$1" --keychain-profile "$NOTARY_PROFILE" --wait --output-format json)"
-    id="$(plutil -extract id raw - <<<"$result")"
-    status="$(plutil -extract status raw - <<<"$result")"
-    echo "Notarization of $(basename "$1"): $status ($id)"
-    if [[ "$status" != "Accepted" ]]; then
-        xcrun notarytool log "$id" --keychain-profile "$NOTARY_PROFILE" >&2
-        exit 1
-    fi
-}
-
 if $NOTARIZE; then
     SUBMISSION="$(mktemp -d)"
     trap 'rm -rf "$SUBMISSION"' EXIT
@@ -100,6 +88,7 @@ codesign --sign "$SIGN_IDENTITY" --timestamp "$DMG"
 hdiutil verify -quiet "$DMG"
 
 if ! $NOTARIZE; then
+    "$ROOT_DIR/script/package_desktop.sh"
     echo "$DMG (not notarized)"
     exit 0
 fi
@@ -108,6 +97,9 @@ notarize "$DMG"
 xcrun stapler staple "$DMG"
 spctl --assess --type execute --verbose=2 "$APP"
 spctl --assess --type open --context context:primary-signature --verbose=2 "$DMG"
+
+# Before the update archive, which stops a second attempt at the same version.
+"$ROOT_DIR/script/package_desktop.sh" --notarize
 
 # Sparkle installs from a zip of the stapled app; the appcast lists only this
 # version, with deltas from up to five earlier archives kept in UPDATES.
@@ -133,4 +125,6 @@ echo "Release v$VERSION ready. Upload to $REPO_URL/releases/tag/v$VERSION:"
 echo "  $DMG"
 echo "  $UPDATES/appcast.xml"
 echo "  $UPDATES/Nanyin-$VERSION.zip"
+echo "  $DIST/desktop/desktop.json"
+echo "  $DIST/desktop/NanyinDesktop-$VERSION.zip"
 ls "$UPDATES" | grep -E "^Nanyin$VERSION-.*\.delta$" | sed "s#^#  $UPDATES/#" || true

@@ -54,8 +54,8 @@ struct PlaylistPage: View {
     let playlist: Playlist?
     let list: TrackList
 
-    @State private var editingDetails = false
-    @State private var confirmingDelete = false
+    @State private var editing: Playlist?
+    @State private var deleting: Playlist?
 
     var body: some View {
         let pages = list.pages
@@ -96,25 +96,15 @@ struct PlaylistPage: View {
                 }
             }
         }
-        .sheet(isPresented: $editingDetails) {
-            if let playlist {
-                EditPlaylistSheet(playlist: playlist) { name, description in
-                    app.library.updateDetails(playlist.id, name: name, description: description)
-                }
+        .windowSheet(item: $editing) { playlist in
+            EditPlaylistSheet(playlist: playlist) { name, description in
+                app.library.updateDetails(playlist.id, name: name, description: description)
             }
         }
-        .alert(
-            "Delete “\(playlist?.name ?? "")”?",
-            isPresented: $confirmingDelete
-        ) {
-            Button("Delete", role: .destructive) {
-                guard let playlist, app.library.canEdit(playlist) else { return }
-                app.navigator.forget(.playlist(id: playlist.id))
-                app.library.remove(playlist)
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("It is removed from your library. Spotify keeps it for 90 days, so it can be restored from your account page.")
+        .confirmsDeletion(of: $deleting) { playlist in
+            guard app.library.canEdit(playlist) else { return }
+            app.navigator.forget(.playlist(id: playlist.id))
+            app.library.remove(playlist)
         }
     }
 
@@ -126,9 +116,9 @@ struct PlaylistPage: View {
             Divider()
             if let playlist {
                 if library.isOwn(playlist) {
-                    Button("Edit Details…") { editingDetails = true }
+                    Button("Edit Details…") { editing = playlist }
                         .disabled(!library.canEdit(playlist))
-                    Button("Delete…") { confirmingDelete = true }
+                    Button("Delete…") { deleting = playlist }
                         .disabled(!library.canEdit(playlist))
                 } else {
                     let saved = library.isSaved(playlistID: playlist.id)
@@ -178,7 +168,7 @@ struct PlaylistPage: View {
 
 /// Sheet to edit an owned playlist's name and description, matching `CreditsSheet`.
 private struct EditPlaylistSheet: View {
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.closeSheet) private var closeSheet
     let playlist: Playlist
     let onSave: (String, String) -> Void
 
@@ -206,26 +196,18 @@ private struct EditPlaylistSheet: View {
             .padding(14)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Theme.content)
-            HStack(spacing: 8) {
-                Spacer()
-                Button("Cancel") { dismiss() }
-                    .buttonStyle(TexturedButtonStyle())
+            SheetFooter {
+                Button("Cancel") { closeSheet() }
                     .keyboardShortcut(.cancelAction)
                 Button("Save") {
                     onSave(name, description)
-                    dismiss()
+                    closeSheet()
                 }
-                .buttonStyle(TexturedButtonStyle())
                 .keyboardShortcut(.defaultAction)
                 .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
-            .padding(.horizontal, 12)
-            .frame(height: 38)
-            .background(Theme.graphite)
-            .hairline(.top, Theme.graphiteEdge)
         }
         .frame(width: 360, height: 260)
-        .preferredColorScheme(.dark)
         .onAppear {
             name = playlist.name
             description = playlist.plainDescription ?? ""

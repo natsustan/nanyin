@@ -2,12 +2,15 @@ import SwiftUI
 
 struct MainWindow: View {
     @Environment(AppModel.self) private var app
+    @Environment(Embedding.self) private var embedding: Embedding?
 
     var body: some View {
         VStack(spacing: 0) {
             MainToolbar()
                 .zIndex(1)
-            if app.showsLibrary {
+            if let seat = app.seat, let holder = seat.holder {
+                ElsewhereView(seat: seat, holder: holder)
+            } else if app.showsLibrary {
                 ThreePaneLayout(preferredSidebar: sidebarWidth) {
                     Sidebar()
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -40,17 +43,20 @@ struct MainWindow: View {
             }
         }
         .background(Theme.content)
-        .background(WindowConfigurator())
+        // The host's window is not Nanyin's to configure.
+        .background { if embedding == nil { WindowConfigurator() } }
         .ignoresSafeArea()
         .frame(minWidth: 780, minHeight: 480)
-        .preferredColorScheme(.dark)
-        .onAppear { spaceKey.install { if app.showsLibrary { app.player.togglePlayPause() } } }
-        .sheet(item: Bindable(app).credits) { CreditsSheet(credits: $0) }
+        .preferredColorScheme(embedding == nil ? .dark : nil)
+        .onAppear { spaceKey.install(for: embedding) { if app.showsLibrary { app.player.togglePlayPause() } } }
+        .onDisappear { spaceKey.remove() }
+        .windowSheet(item: Bindable(app).credits) { CreditsSheet(credits: $0) }
+        .windowSheet(isPresented: Bindable(app).showSettings) { SettingsSheet() }
     }
 
     /// Live while dragging; saved when the drag ends.
-    @State private var sidebarWidth = UserDefaults.standard.object(forKey: "SidebarWidth") as? Double ?? 200
-    @AppStorage("SidebarWidth") private var savedSidebarWidth = 200.0
+    @State private var sidebarWidth = UserDefaults.nanyin.object(forKey: "SidebarWidth") as? Double ?? 200
+    @AppStorage("SidebarWidth", store: .nanyin) private var savedSidebarWidth = 200.0
     @State private var shellMetrics = ShellMetrics()
     @State private var spaceKey = SpaceKeyMonitor()
 }
@@ -184,13 +190,21 @@ private struct SidebarDivider: View {
 private final class SpaceKeyMonitor {
     private var monitor: Any?
 
-    func install(_ action: @escaping @MainActor () -> Void) {
+    func remove() {
+        monitor.map(NSEvent.removeMonitor)
+        monitor = nil
+    }
+
+    /// As a guest, only while Nanyin's window is the one in front: the real
+    /// window has everything else of the host in it too.
+    func install(for embedding: Embedding?, _ action: @escaping @MainActor () -> Void) {
         guard monitor == nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             guard event.keyCode == 49, !event.isARepeat else { return event }
             let responder = event.window?.firstResponder
             guard event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting(.capsLock).isEmpty,
-                  let window = event.window, window === NSApp.mainWindow, window.attachedSheet == nil,
+                  let window = event.window, window.attachedSheet == nil,
+                  MainActor.assumeIsolated({ embedding?.hasKeyboard(in: window) ?? (window === NSApp.mainWindow) }),
                   !(responder is NSText), !(responder is NSControl) || responder is NSTableView
             else { return event }
             MainActor.assumeIsolated(action)

@@ -4,7 +4,7 @@ import NanyinKit
 
 /// Cover art, downsampled and pre-decoded off the main actor, kept in a
 /// byte-bounded memory cache shared by every view and Now Playing.
-/// Downloads go through `URLCache.shared` and the app's configured `HTTPTransport`.
+/// Downloads go through `URLCache.nanyin` and the app's configured `HTTPTransport`.
 @MainActor
 final class ImageLoader {
     static let shared = ImageLoader()
@@ -17,7 +17,8 @@ final class ImageLoader {
 
     private init() {
         cache.countLimit = 500
-        cache.totalCostLimit = 128 << 20
+        // A guest's covers count as memory of its host.
+        cache.totalCostLimit = (Bundle.isStandalone ? 128 : 64) << 20
     }
 
     func cached(_ url: URL, maxPixelSize: Int = 640) -> NSImage? {

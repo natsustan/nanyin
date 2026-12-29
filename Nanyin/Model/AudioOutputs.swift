@@ -47,8 +47,8 @@ final class AudioOutputs {
     /// `apply` hands a device name (nil: the system default) to the core.
     init(apply: @escaping (String?) -> Void) {
         self.apply = apply
-        chosenUID = UserDefaults.standard.string(forKey: Self.uidKey)
-        chosenName = UserDefaults.standard.string(forKey: Self.nameKey)
+        chosenUID = UserDefaults.nanyin.string(forKey: Self.uidKey)
+        chosenName = UserDefaults.nanyin.string(forKey: Self.nameKey)
         refresh()
         listen(to: kAudioHardwarePropertyDevices)
         listen(to: kAudioHardwarePropertyDefaultOutputDevice)
@@ -59,11 +59,11 @@ final class AudioOutputs {
         chosenUID = device?.uid
         chosenName = device?.name
         if let device {
-            UserDefaults.standard.set(device.uid, forKey: Self.uidKey)
-            UserDefaults.standard.set(device.name, forKey: Self.nameKey)
+            UserDefaults.nanyin.set(device.uid, forKey: Self.uidKey)
+            UserDefaults.nanyin.set(device.name, forKey: Self.nameKey)
         } else {
-            UserDefaults.standard.removeObject(forKey: Self.uidKey)
-            UserDefaults.standard.removeObject(forKey: Self.nameKey)
+            UserDefaults.nanyin.removeObject(forKey: Self.uidKey)
+            UserDefaults.nanyin.removeObject(forKey: Self.nameKey)
         }
         send()
     }
@@ -75,7 +75,7 @@ final class AudioOutputs {
         systemDefault = Self.defaultOutputID().flatMap(Self.device)
         if let chosen, chosen.name != chosenName {
             chosenName = chosen.name
-            UserDefaults.standard.set(chosen.name, forKey: Self.nameKey)
+            UserDefaults.nanyin.set(chosen.name, forKey: Self.nameKey)
         }
         send()
     }
