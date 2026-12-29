@@ -491,7 +491,7 @@ private struct NowPlayingCover: View {
     @Environment(AppModel.self) private var app
     @Environment(\.appearsActive) private var appearsActive
     let maxArtworkHeight: CGFloat
-    @AppStorage("NowPlayingArtworkLarge") private var large = true
+    @AppStorage("NowPlayingArtworkLarge", store: .nanyin) private var large = true
     @State private var hovering = false
 
     var body: some View {

@@ -33,7 +33,7 @@ final class PlaybackEngine {
 
     /// `~/Library/Logs/<app name>/core.log`, rotated by the core at 5 MB.
     static var logURL: URL {
-        let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "Nanyin"
+        let name = Bundle.nanyin.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "Nanyin"
         return URL.libraryDirectory.appending(path: "Logs").appending(path: name).appending(path: "core.log")
     }
 

@@ -9,14 +9,14 @@ enum SpotifyLinkHandler {
 
     static var isDefault: Bool {
         guard let handler = NSWorkspace.shared.urlForApplication(toOpen: probe) else { return false }
-        return handler.standardizedFileURL == Bundle.main.bundleURL.standardizedFileURL
+        return handler.standardizedFileURL == Bundle.nanyin.bundleURL.standardizedFileURL
     }
 
     /// Makes Nanyin open `spotify:` links. Returns a message when macOS refused.
     static func makeDefault() async -> String? {
         do {
             try await NSWorkspace.shared.setDefaultApplication(
-                at: Bundle.main.bundleURL, toOpenURLsWithScheme: "spotify")
+                at: Bundle.nanyin.bundleURL, toOpenURLsWithScheme: "spotify")
             return nil
         } catch {
             return "Couldn't make Nanyin open spotify: links: \(error.localizedDescription)"

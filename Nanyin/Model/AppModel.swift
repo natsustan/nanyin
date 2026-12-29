@@ -7,6 +7,8 @@ import Observation
 @Observable
 final class AppModel {
     static weak var active: AppModel?
+    /// Brings the window forward, if the app has one of its own.
+    static var showWindow: () -> Void = {}
 
     let settings = PlaybackSettings()
     let proxy: ProxyManager
@@ -50,14 +52,18 @@ final class AppModel {
         account.profile != nil && !needsPlaybackOnboarding
     }
 
-    init() {
+    /// `showsDemo` stands for `NANYIN_DEMO=1` where the environment is another app's.
+    init(showsDemo: Bool = false) {
         #if DEBUG
-        let demo = ProcessInfo.processInfo.environment["NANYIN_DEMO"] == "1"
+        let demo = showsDemo || ProcessInfo.processInfo.environment["NANYIN_DEMO"] == "1"
         #else
         let demo = false
         #endif
+        // The host has notifications of its own, and only one delegate for them.
+        // Made-up songs have no business in its Control Center either.
+        let isGuest = !Bundle.isStandalone
         let secondaryInstance = AppInstance.isSecondary
-        let bundleID = Bundle.main.bundleIdentifier ?? "com.cosmoss.nanyin"
+        let bundleID = Bundle.nanyin.bundleIdentifier ?? "com.cosmoss.nanyin"
         let secrets: any SecretStore = (demo || secondaryInstance)
             ? MemorySecretStore()
             : KeychainStore(service: bundleID + ".credentials")
@@ -86,8 +92,8 @@ final class AppModel {
         recents = RecentContextsStore(bundleID: bundleID)
         library = Library(
             api: account.api, stars: stars, session: session, history: history, recents: recents, notices: notices, bundleID: bundleID)
-        nowPlaying = secondaryInstance ? nil : NowPlayingBridge(player: player)
-        let notifier = secondaryInstance ? nil : TrackNotifier(player: player, settings: settings)
+        nowPlaying = secondaryInstance || (isGuest && demo) ? nil : NowPlayingBridge(player: player)
+        let notifier = secondaryInstance || isGuest ? nil : TrackNotifier(player: player, settings: settings)
         self.notifier = notifier
         player.onTrackStarted = { track in notifier?.trackStarted(track) }
         navigator.willShow = { [library] route in library.prepare(route) }

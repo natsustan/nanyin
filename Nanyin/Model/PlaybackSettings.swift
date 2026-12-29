@@ -20,7 +20,7 @@ final class PlaybackSettings {
     var audioQuality: AudioQuality {
         didSet {
             guard audioQuality != oldValue else { return }
-            UserDefaults.standard.set(audioQuality.rawValue, forKey: Self.qualityKey)
+            UserDefaults.nanyin.set(audioQuality.rawValue, forKey: Self.qualityKey)
             onPlaybackConfigChanged()
         }
     }
@@ -28,7 +28,7 @@ final class PlaybackSettings {
     var normalizeVolume: Bool {
         didSet {
             guard normalizeVolume != oldValue else { return }
-            UserDefaults.standard.set(normalizeVolume, forKey: Self.normalizeKey)
+            UserDefaults.nanyin.set(normalizeVolume, forKey: Self.normalizeKey)
             onPlaybackConfigChanged()
         }
     }
@@ -37,14 +37,14 @@ final class PlaybackSettings {
     var notifiesTrackChanges: Bool {
         didSet {
             guard notifiesTrackChanges != oldValue else { return }
-            UserDefaults.standard.set(notifiesTrackChanges, forKey: Self.notifyKey)
+            UserDefaults.nanyin.set(notifiesTrackChanges, forKey: Self.notifyKey)
         }
     }
 
     var metadataLanguage: MetadataLanguage {
         didSet {
             guard metadataLanguage != oldValue else { return }
-            UserDefaults.standard.set(metadataLanguage.rawValue, forKey: Self.metadataLanguageKey)
+            UserDefaults.nanyin.set(metadataLanguage.rawValue, forKey: Self.metadataLanguageKey)
             onMetadataLanguageChanged()
         }
     }
@@ -81,12 +81,12 @@ final class PlaybackSettings {
     }
 
     static var defaultDeviceName: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "Nanyin"
+        Bundle.nanyin.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "Nanyin"
     }
 
     static var audioCacheDirectory: URL? {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
-            .appending(path: Bundle.main.bundleIdentifier ?? "Nanyin")
+            .appending(path: Bundle.nanyin.bundleIdentifier ?? "Nanyin")
             .appending(path: "audio")
     }
 
@@ -99,13 +99,13 @@ final class PlaybackSettings {
     }
 
     init() {
-        let savedQuality = UserDefaults.standard.object(forKey: Self.qualityKey) as? Int
+        let savedQuality = UserDefaults.nanyin.object(forKey: Self.qualityKey) as? Int
         audioQuality = savedQuality.flatMap(AudioQuality.init(rawValue:)) ?? .high
-        normalizeVolume = UserDefaults.standard.bool(forKey: Self.normalizeKey)
-        notifiesTrackChanges = UserDefaults.standard.object(forKey: Self.notifyKey) as? Bool ?? true
-        let savedLanguage = UserDefaults.standard.string(forKey: Self.metadataLanguageKey)
+        normalizeVolume = UserDefaults.nanyin.bool(forKey: Self.normalizeKey)
+        notifiesTrackChanges = UserDefaults.nanyin.object(forKey: Self.notifyKey) as? Bool ?? true
+        let savedLanguage = UserDefaults.nanyin.string(forKey: Self.metadataLanguageKey)
         metadataLanguage = savedLanguage.flatMap(MetadataLanguage.init(rawValue:)) ?? .system
-        let savedName = UserDefaults.standard.string(forKey: Self.deviceNameKey) ?? ""
+        let savedName = UserDefaults.nanyin.string(forKey: Self.deviceNameKey) ?? ""
         let clean = Self.sanitize(savedName)
         appliedDeviceName = clean
         deviceNameDraft = clean
@@ -117,9 +117,9 @@ final class PlaybackSettings {
         guard clean != appliedDeviceName else { return }
         appliedDeviceName = clean
         if clean.isEmpty {
-            UserDefaults.standard.removeObject(forKey: Self.deviceNameKey)
+            UserDefaults.nanyin.removeObject(forKey: Self.deviceNameKey)
         } else {
-            UserDefaults.standard.set(clean, forKey: Self.deviceNameKey)
+            UserDefaults.nanyin.set(clean, forKey: Self.deviceNameKey)
         }
         onPlaybackConfigChanged()
     }

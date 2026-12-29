@@ -29,7 +29,7 @@ final class ProxyManager {
 
     init(secrets: any SecretStore) {
         self.secrets = secrets
-        let saved: ProxySettings = UserDefaults.standard.data(forKey: Self.settingsKey)
+        let saved: ProxySettings = UserDefaults.nanyin.data(forKey: Self.settingsKey)
             .flatMap { try? JSONDecoder().decode(ProxySettings.self, from: $0) }
             ?? ProxySettings()
         let savedPassword = (try? secrets.read(Self.passwordKey))
@@ -123,7 +123,7 @@ final class ProxyManager {
         appliedPassword = secret
 
         if let data = try? JSONEncoder().encode(draft) {
-            UserDefaults.standard.set(data, forKey: Self.settingsKey)
+            UserDefaults.nanyin.set(data, forKey: Self.settingsKey)
         }
         if secret.isEmpty {
             try? secrets.delete(Self.passwordKey)

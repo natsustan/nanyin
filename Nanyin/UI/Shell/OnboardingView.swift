@@ -706,7 +706,7 @@ struct OnboardingView: View {
     }
 
     private var appVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        Bundle.nanyin.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
     }
 
     // MARK: - Shared Wells & Controls

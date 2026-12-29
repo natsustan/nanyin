@@ -98,7 +98,7 @@ final class TrackNotifier: NSObject {
         case Self.nextAction:
             player.next()
         case UNNotificationDefaultActionIdentifier:
-            AppDelegate.showMainWindow()
+            AppModel.showWindow()
         default:
             break
         }

@@ -66,7 +66,7 @@ final class Account {
         didSet {
             let cleaned = clientID.trimmingCharacters(in: .whitespacesAndNewlines)
             if cleaned != clientID { clientID = cleaned }
-            UserDefaults.standard.set(cleaned, forKey: Self.clientIDKey)
+            UserDefaults.nanyin.set(cleaned, forKey: Self.clientIDKey)
         }
     }
 
@@ -93,7 +93,7 @@ final class Account {
         transport: HTTPTransport = .shared,
         acceptLanguage: String = MetadataLanguage.system.acceptLanguageHeader()
     ) {
-        let saved = UserDefaults.standard.string(forKey: Self.clientIDKey) ?? ""
+        let saved = UserDefaults.nanyin.string(forKey: Self.clientIDKey) ?? ""
         clientID = saved.trimmingCharacters(in: .whitespacesAndNewlines)
         oauth = SpotifyOAuth(transport: transport)
         auth = WebAPIAuth(store: secrets, oauth: oauth)
@@ -224,15 +224,15 @@ final class Account {
     }
 
     private static func loadCachedProfile() -> UserProfile? {
-        guard let data = UserDefaults.standard.data(forKey: cachedProfileKey) else { return nil }
+        guard let data = UserDefaults.nanyin.data(forKey: cachedProfileKey) else { return nil }
         return try? JSONDecoder().decode(UserProfile.self, from: data)
     }
 
     private static func saveCachedProfile(_ profile: UserProfile?) {
         if let profile, let data = try? JSONEncoder().encode(profile) {
-            UserDefaults.standard.set(data, forKey: cachedProfileKey)
+            UserDefaults.nanyin.set(data, forKey: cachedProfileKey)
         } else {
-            UserDefaults.standard.removeObject(forKey: cachedProfileKey)
+            UserDefaults.nanyin.removeObject(forKey: cachedProfileKey)
         }
     }
 }
