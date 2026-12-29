@@ -48,6 +48,7 @@ The process belongs to the host:
 - Sheets and alerts of SwiftUI attach to the real window and block the whole desktop. Use `windowSheet`, which is a real
   sheet in Nanyin.app and one inside `GuestView` there, and close it with `closeSheet` instead of `dismiss`. The settings
   are such a sheet too, because there is no settings scene.
+- It has its own sign-in, Connect device and caches. `SpotifySeat` keeps it from using Spotify together with Nanyin.app.
 - Debug builds only show the demo there.
 
 `NANYIN_SCHEME=NanyinDesktop script/build.sh` builds it.
@@ -97,7 +98,11 @@ account safe; most come from spotifast's experience (`research-repos/spotifast/d
 4. **The browser opens only from a user's click.** Never from an error path.
 5. **One Connect device id per install**, never derived per launch.
 6. **One running instance.** `build_and_run.sh` stops every copy first.
-   Two processes would hold two sessions for one device.
+   Two processes would hold two sessions for one device. Across Nanyin.app
+   (Debug and Release) and Lody X, `SpotifySeat` allows only one: the others
+   show `ElsewhereView` and stay off Spotify until the listener clicks. Do
+   nothing at Spotify while `seat.isOurs` is false. Demos have a seat of
+   their own, so the handover can be tried without an account.
 7. **Respect 429.** A `Retry-After` stops all Web API traffic until it
    passes, persists across launches, and is never replayed automatically.
 8. **Large contexts by URI.** Play playlists/albums/Liked Songs with a context

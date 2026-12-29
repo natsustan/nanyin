@@ -8,7 +8,9 @@ struct MainWindow: View {
         VStack(spacing: 0) {
             MainToolbar()
                 .zIndex(1)
-            if app.showsLibrary {
+            if let seat = app.seat, let holder = seat.holder {
+                ElsewhereView(seat: seat, holder: holder)
+            } else if app.showsLibrary {
                 ThreePaneLayout(preferredSidebar: sidebarWidth) {
                     Sidebar()
                         .frame(maxWidth: .infinity, maxHeight: .infinity)

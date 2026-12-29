@@ -28,6 +28,8 @@ final class AppModel {
     var credits: TrackCredits?
     /// The settings on the main window, where they have no window of their own.
     var showSettings = false
+    /// Who may use Spotify: this Nanyin, or one in another process.
+    let seat: SpotifySeat?
     /// Whether the right-hand synced lyrics pane is open.
     var showLyrics = false
     /// Shown once right after Web API sign-in on a Premium account that has no
@@ -69,6 +71,15 @@ final class AppModel {
         let secrets: any SecretStore = (demo || secondaryInstance)
             ? MemorySecretStore()
             : KeychainStore(service: bundleID + ".credentials")
+        // Demos leave Spotify alone, so they only compete with each other. A
+        // guest also looks for a Nanyin.app from before there was a lock.
+        var place = "spotify"
+        #if DEBUG
+        if demo { place = "demo" }
+        #endif
+        seat = secondaryInstance ? nil : SpotifySeat(
+            name: place,
+            others: { isGuest && !demo ? SpotifySeat.runningNanyins() : [] })
         proxy = ProxyManager(secrets: secrets)
         ImageLoader.shared.transport = proxy.transport
         account = Account(
@@ -116,11 +127,20 @@ final class AppModel {
             }
         }
         settings.onCacheCleared = { [lyrics] in lyrics.clearCache() }
-        guard !secondaryInstance else { return }
+        guard let seat else { return }
         Self.active = self
+        account.onSessionLost = { [weak self] in
+            // Preserve the reusable librespot playback credential on Web API
+            // verification failures; only an explicit sign-out or playback
+            // AuthRejected may discard it (AGENTS.md rule 3).
+            self?.clearSessionModels(discardPlaybackCredentials: false)
+        }
+        // Signed in or not: a sign-in that waits for the browser ends too.
+        seat.onLost = { [weak self] in self?.account.suspend() }
         #if DEBUG
         if demo {
-            DemoContent.install(in: self)
+            seat.onGained = { [weak self] in self.map(DemoContent.install) }
+            if seat.isOurs { DemoContent.install(in: self) }
             return
         }
         #endif
@@ -150,18 +170,13 @@ final class AppModel {
             library.signedIn(as: profile.id, showing: navigator.current)
             openPendingLink()
         }
-        account.onSessionLost = { [weak self] in
-            // Preserve the reusable librespot playback credential on Web API
-            // verification failures; only an explicit sign-out or playback
-            // AuthRejected may discard it (AGENTS.md rule 3).
-            self?.clearSessionModels(discardPlaybackCredentials: false)
-        }
         session.onReady = { [weak self] in
             self?.showPlaybackOnboarding = false
             self?.openPendingLink()
             self?.playLinkedTrack()
         }
-        account.retrySavedSignIn()
+        seat.onGained = { [weak self] in self?.account.retrySavedSignIn() }
+        if seat.isOurs { account.retrySavedSignIn() }
         // Spotify refused the saved grant during some request: sign out
         // everywhere, without overwriting an explicit `.failed` error state.
         Task { [weak self, revocations = account.auth.revocations] in

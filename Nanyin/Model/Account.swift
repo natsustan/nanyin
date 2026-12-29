@@ -176,10 +176,19 @@ final class Account {
             } catch OAuthError.unknownClient {
                 state = .failed(.unknownClient, canRetrySaved: false)
             } catch {
+                guard !Task.isCancelled else { return }
                 let hasSaved = await auth.isSignedIn
                 state = .failed(.other(error.localizedDescription), canRetrySaved: hasSaved)
             }
         }
+    }
+
+    /// Another copy of Nanyin takes over. The grant stays for coming back,
+    /// which `retrySavedSignIn` does.
+    func suspend() {
+        signInTask?.cancel()
+        signInTask = nil
+        state = .restoring
     }
 
     func cancelSignIn() {
