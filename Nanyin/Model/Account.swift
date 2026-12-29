@@ -106,6 +106,7 @@ final class Account {
     /// and as the explicit retry after a transient failure. Runs as the
     /// sign-in task, so `cancelSignIn` stops it.
     func retrySavedSignIn() {
+        api.setSuspended(false)
         signInTask?.cancel()
         signInTask = Task { await restore() }
     }
@@ -186,8 +187,10 @@ final class Account {
     }
 
     /// Another copy of Nanyin takes over. The grant stays for coming back,
-    /// which `retrySavedSignIn` does.
+    /// which `retrySavedSignIn` does. Until then nothing is asked of the Web
+    /// API, not even the rest of a long change to a playlist.
     func suspend() {
+        api.setSuspended(true)
         signInTask?.cancel()
         signInTask = nil
         state = .restoring

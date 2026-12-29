@@ -112,7 +112,8 @@ account safe; most come from spotifast's experience (`research-repos/spotifast/d
    Two processes would hold two sessions for one device. Across Nanyin.app
    (Debug and Release) and Lody X, `SpotifySeat` allows only one: the others
    show `ElsewhereView` and stay off Spotify until the listener clicks. Do
-   nothing at Spotify while `seat.isOurs` is false. Demos have a seat of
+   nothing at Spotify while `seat.isOurs` is false; `SpotifyWebAPI` begins no
+   request then (`setSuspended`), whoever asks for it. Demos have a seat of
    their own, so the handover can be tried without an account.
 7. **Respect 429.** A `Retry-After` stops all Web API traffic until it
    passes, persists across launches, and is never replayed automatically.

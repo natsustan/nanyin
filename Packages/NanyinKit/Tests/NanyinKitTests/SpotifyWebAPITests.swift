@@ -66,6 +66,64 @@ struct SpotifyWebAPITests {
         #expect(calls.value == 1)
     }
 
+    /// As when another copy of Nanyin takes over during a change in several steps.
+    @Test func nothingBeginsWhileSuspended() async throws {
+        let calls = Counter(), api = Box<SpotifyWebAPI>()
+        let session = StubProtocol.session { _ in
+            calls.increment()
+            if calls.value == 1 { api.value?.setSuspended(true) }
+            return (200, [:], Data())
+        }
+        let client = SpotifyWebAPI(auth: try await signedIn(), session: session, cooldownStore: MemoryCooldown(), maxConcurrent: 1)
+        api.value = client
+        // What is on its way arrives, and what waits for its turn does not begin.
+        let outcomes = await withTaskGroup(of: Bool.self) { group in
+            for _ in 0 ..< 3 { group.addTask { (try? await client.removeFromPlaylist("p1", uris: ["spotify:track:t1"])) != nil } }
+            return await group.reduce(into: []) { $0.append($1) }
+        }
+        #expect(outcomes.count { $0 } == 1)
+        await #expect(throws: CancellationError.self) { try await client.removeFromPlaylist("p1", uris: ["spotify:track:t2"]) }
+        #expect(calls.value == 1)
+        client.setSuspended(false)
+        try await client.removeFromPlaylist("p1", uris: ["spotify:track:t2"])
+        #expect(calls.value == 2)
+    }
+
+    @Test func aRefusedTokenIsNotRenewedWhileSuspended() async throws {
+        let calls = Counter(), renewals = Counter(), api = Box<SpotifyWebAPI>()
+        let session = StubProtocol.session { _ in
+            calls.increment()
+            api.value?.setSuspended(true)
+            return (401, [:], Data())
+        }
+        let auth = try await signedIn { _ in
+            renewals.increment()
+            throw OAuthError.grantRevoked
+        }
+        let client = SpotifyWebAPI(auth: auth, session: session, cooldownStore: MemoryCooldown())
+        api.value = client
+        await #expect(throws: CancellationError.self) { try await client.send("GET", "/me") }
+        #expect(calls.value == 1 && renewals.value == 0)
+    }
+
+    /// While the token was being renewed.
+    @Test func aRenewedTokenIsNotUsedWhileSuspended() async throws {
+        let calls = Counter(), api = Box<SpotifyWebAPI>()
+        let session = StubProtocol.session { _ in
+            calls.increment()
+            return (401, [:], Data())
+        }
+        let auth = try await signedIn { _ in
+            api.value?.setSuspended(true)
+            return OAuthToken(accessToken: "a2", refreshToken: "r2", expiresAt: .now.addingTimeInterval(3600), scope: "", clientID: "c")
+        }
+        let client = SpotifyWebAPI(auth: auth, session: session, cooldownStore: MemoryCooldown())
+        api.value = client
+        await #expect(throws: CancellationError.self) { try await client.send("GET", "/me") }
+        #expect(calls.value == 1)
+        #expect(try await auth.accessToken() == "a2")
+    }
+
     @Test func unauthorizedRenewsOnceAndRetriesOnce() async throws {
         let session = StubProtocol.session { request in
             request.value(forHTTPHeaderField: "Authorization") == "Bearer a2"
@@ -301,6 +359,16 @@ struct PlaylistEditingTests {
         let requests = seen.all
         #expect(requests.map(\.httpMethod) == ["PUT", "GET", "PUT"])
         #expect(requests.map { $0.url?.path } == ["/v1/playlists/p1/items", "/v1/me/player/devices", "/v1/me/player"])
+    }
+}
+
+/// For what a stub needs before it can be made.
+final class Box<Value: Sendable>: @unchecked Sendable {
+    private var stored: Value?
+    private let lock = NSLock()
+    var value: Value? {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
     }
 }
 
