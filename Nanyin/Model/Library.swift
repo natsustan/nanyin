@@ -108,7 +108,10 @@ final class Library {
         self.recents = recents
         self.notices = notices
         if let bundleID {
-            let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            // It is only a copy of what Spotify has. As a guest, the caches are all that
+            // the host deletes when Nanyin is uninstalled.
+            let folder: FileManager.SearchPathDirectory = Bundle.isStandalone ? .applicationSupportDirectory : .cachesDirectory
+            let base = FileManager.default.urls(for: folder, in: .userDomainMask).first
                 ?? FileManager.default.temporaryDirectory
             self.snapshotDirectory = base.appending(path: bundleID)
         } else {

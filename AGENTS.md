@@ -56,8 +56,8 @@ The process belongs to the host:
   may want: the place at Spotify, the media keys and Control Center.
 - `Metal` is what the toolbar and the bars above lists are made of, and follows the host's theme. The charcoal does not.
 - Debug builds only show the demo there.
-- What can be made again belongs in `~/Library/Caches/<bundle id>`: Lody X deletes that folder when Nanyin is uninstalled, and
-  nothing else.
+- What can be made again belongs in `~/Library/Caches/<bundle id>`, also the library snapshot that Nanyin.app keeps in
+  Application Support: Lody X deletes that folder when Nanyin is uninstalled, and nothing else.
 - Lody X's App Store reads `releases/latest/download/desktop.json`, so every release needs that file and the archive it names.
   Without them, nobody can install Nanyin there. An update only runs once Lody X was opened again.
 
