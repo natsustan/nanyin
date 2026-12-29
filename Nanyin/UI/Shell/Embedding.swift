@@ -21,8 +21,12 @@ final class Embedding {
     @ObservationIgnored private(set) var sheet: Sheet?
     @ObservationIgnored var onSheet: () -> Void = {}
 
+    /// Not while the host asks something: its question has the keyboard then,
+    /// and Nanyin's window is still the front one below it.
     func hasKeyboard(in window: NSWindow) -> Bool {
-        isActive && sheet == nil && window === view?.window
+        guard isActive, sheet == nil, let view, window === view.window else { return false }
+        guard let focused = window.firstResponder as? NSView else { return true }
+        return focused.isDescendant(of: view)
     }
 
     func show(_ sheet: Sheet) {

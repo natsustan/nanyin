@@ -242,6 +242,13 @@ final class Player {
     func pause() { setPlaying(false, .pause) }
     func togglePlayPause() { setPlaying(!isPlaying, .playPause) }
 
+    /// Also pauses a song that is still loading, before it can be heard.
+    func hush() {
+        guard isPlaying || isLoading, !playingElsewhere, send(.pause) else { return }
+        isPlaying = false
+        position = position.continued(advancing: false)
+    }
+
     private func setPlaying(_ playing: Bool, _ command: CoreCommand) {
         guard let track, playing != isPlaying else { return }
         if playing, var resume = resumePoint {

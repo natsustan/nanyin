@@ -52,6 +52,8 @@ The process belongs to the host:
 - It has its own sign-in, Connect device and caches. `SpotifySeat` keeps it from using Spotify together with Nanyin.app.
 - `PlaybackMenu` is the Playback menu for the host's menu bar, because there are no SwiftUI commands. Keep it in step with
   `NanyinApp`. Quitting Nanyin there only pauses the music, since loaded code stays; closing its window lets it go on.
+- Uninstalling it there calls `terminate` while the process goes on. `AppModel.end` then has to give up everything that others
+  may want: the place at Spotify, the media keys and Control Center.
 - `Metal` is what the toolbar and the bars above lists are made of, and follows the host's theme. The charcoal does not.
 - Debug builds only show the demo there.
 - What can be made again belongs in `~/Library/Caches/<bundle id>`: Lody X deletes that folder when Nanyin is uninstalled, and

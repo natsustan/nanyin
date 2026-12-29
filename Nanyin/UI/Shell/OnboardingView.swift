@@ -779,7 +779,8 @@ struct OnboardingView: View {
     }
 
     private func appIcon(size: CGFloat) -> some View {
-        Image(nsImage: NSApp.applicationIconImage)
+        // As a guest, the running app is the host.
+        Image(nsImage: (Bundle.isStandalone ? nil : Bundle.nanyin.image(forResource: "AppIcon")) ?? NSApp.applicationIconImage)
             .resizable()
             .interpolation(.high)
             .frame(width: size, height: size)

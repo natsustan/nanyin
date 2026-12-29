@@ -97,7 +97,9 @@ final class Account {
         clientID = saved.trimmingCharacters(in: .whitespacesAndNewlines)
         oauth = SpotifyOAuth(transport: transport)
         auth = WebAPIAuth(store: secrets, oauth: oauth)
-        api = SpotifyWebAPI(auth: auth, transport: transport, acceptLanguage: acceptLanguage)
+        api = SpotifyWebAPI(
+            auth: auth, transport: transport, cooldownStore: DefaultsCooldownStore(defaults: .nanyin),
+            acceptLanguage: acceptLanguage)
     }
 
     /// Restores a saved grant: one profile request, no browser. At launch,

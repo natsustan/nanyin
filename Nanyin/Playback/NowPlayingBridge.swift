@@ -10,6 +10,8 @@ final class NowPlayingBridge {
     private var artworkURL: URL?
     private var artwork: MPMediaItemArtwork?
     private var artworkTask: Task<Void, Never>?
+    private var targets: [(command: MPRemoteCommand, target: Any)] = []
+    private var isStopped = false
 
     init(player: Player) {
         self.player = player
@@ -22,13 +24,25 @@ final class NowPlayingBridge {
             (center.previousTrackCommand, { $0.previous() }),
         ]
         for (command, action) in commands {
-            command.addTarget { [weak self] _ in self?.run(action) ?? .commandFailed }
+            targets.append((command, command.addTarget { [weak self] _ in self?.run(action) ?? .commandFailed }))
         }
-        center.changePlaybackPositionCommand.addTarget { [weak self] event in
+        let seeking = center.changePlaybackPositionCommand
+        targets.append((seeking, seeking.addTarget { [weak self] event in
             guard let event = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
             return self?.run { $0.seek(to: Int(event.positionTime * 1000)) } ?? .commandFailed
-        }
+        }))
         observe()
+    }
+
+    /// Leaves Control Center and the media keys to others.
+    func stop() {
+        isStopped = true
+        targets.forEach { $0.command.removeTarget($0.target) }
+        targets = []
+        artworkTask?.cancel()
+        let center = MPNowPlayingInfoCenter.default()
+        center.nowPlayingInfo = nil
+        center.playbackState = .stopped
     }
 
     private func run(_ action: (Player) -> Void) -> MPRemoteCommandHandlerStatus {
@@ -39,6 +53,7 @@ final class NowPlayingBridge {
 
     /// Re-publishes whenever anything it reads changes.
     private func observe() {
+        guard !isStopped else { return }
         withObservationTracking {
             publish()
         } onChange: { [weak self] in

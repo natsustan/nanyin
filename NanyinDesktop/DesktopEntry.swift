@@ -23,7 +23,7 @@ protocol LodyDesktopApp: NSObjectProtocol {
     func dockMenu() -> NSMenu?
     /// The colors of the host's windows, from top to bottom, by the name of the surface.
     func setTheme(_ theme: [String: [NSColor]])
-    /// The host quits.
+    /// The host quits, or has uninstalled it and goes on.
     func terminate()
 }
 
@@ -64,7 +64,7 @@ final class DesktopEntry: NSObject, LodyDesktopApp {
     }
 
     func quit() {
-        if !app.player.playingElsewhere { app.player.pause() }
+        app.player.hush()
         ImageLoader.shared.clearMemoryCache()
     }
 
@@ -89,6 +89,7 @@ final class DesktopEntry: NSObject, LodyDesktopApp {
 
     func terminate() {
         wakeReconnect.stop()
-        app.prepareForTermination()
+        app.end()
+        ImageLoader.shared.clearMemoryCache()
     }
 }

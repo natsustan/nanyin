@@ -203,6 +203,15 @@ final class AppModel {
         session.disconnectForTermination()
     }
 
+    /// Ends a guest whose host may go on, as after uninstalling it there.
+    /// Nothing is left that plays, takes media keys or keeps others waiting.
+    func end() {
+        prepareForTermination()
+        seat?.leave()
+        clearSessionModels(discardPlaybackCredentials: false)
+        nowPlaying?.stop()
+    }
+
     func openSpotifyLink(_ target: SpotifyTarget) {
         linkLookupTask?.cancel()
         linkLookupTask = nil
