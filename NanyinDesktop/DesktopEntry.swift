@@ -22,6 +22,7 @@ protocol LodyDesktopApp: NSObjectProtocol {
 final class DesktopEntry: NSObject, LodyDesktopApp {
     private let app: AppModel
     private let embedding = Embedding()
+    private let wakeReconnect = WakeReconnect()
 
     override required init() {
         // Debug builds only ever show made-up songs, so that trying the
@@ -32,6 +33,7 @@ final class DesktopEntry: NSObject, LodyDesktopApp {
         app = AppModel()
         #endif
         super.init()
+        wakeReconnect.start { [app] in app.handleSystemWake() }
     }
 
     func makeView() -> NSView {
@@ -51,5 +53,8 @@ final class DesktopEntry: NSObject, LodyDesktopApp {
         if !app.player.isPlaying { ImageLoader.shared.clearMemoryCache() }
     }
 
-    func terminate() { app.prepareForTermination() }
+    func terminate() {
+        wakeReconnect.stop()
+        app.prepareForTermination()
+    }
 }
