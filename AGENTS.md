@@ -24,6 +24,7 @@ Everything comes from mise (`mise install`): rust, xcodegen, xcbeautify.
 script/generate_project.sh   # after adding/removing files or editing project.yml
 script/build.sh              # build only (Debug = "Nanyin Dev", com.cosmoss.nanyin.dev)
 script/build_and_run.sh      # build, stop every running copy, launch; log in build/nanyin.log
+script/package_desktop.sh    # Nanyin for Lody X's App Store as dist/desktop/; --notarize for a release
 script/make_release.sh       # Release (Developer ID) as dist/Nanyin-<version>.dmg; --notarize also notarizes and writes Sparkle's appcast
 swift test --package-path Packages/NanyinKit
 (cd core && mise exec -- cargo test && mise exec -- cargo clippy --all-targets)
@@ -51,14 +52,20 @@ The process belongs to the host:
 - It has its own sign-in, Connect device and caches. `SpotifySeat` keeps it from using Spotify together with Nanyin.app.
 - Debug builds only show the demo there.
 
-`NANYIN_SCHEME=NanyinDesktop script/build.sh` builds it.
+- What can be made again belongs in `~/Library/Caches/<bundle id>`: Lody X deletes that folder when Nanyin is uninstalled, and
+  nothing else.
+- Lody X's App Store reads `releases/latest/download/desktop.json`, so every release needs that file and the archive it names.
+  Without them, nobody can install Nanyin there. An update only runs once Lody X was opened again.
+
+`NANYIN_SCHEME=NanyinDesktop script/build.sh` builds it, and `script/package_desktop.sh` also packs it for trying Lody X's
+App Store.
 
 ## Releases
 
 Bump `MARKETING_VERSION` in `project.yml` (the build number follows it;
 Sparkle compares it), run `script/make_release.sh --notarize`, then upload
-the DMG, `appcast.xml`, the update zip and any `.delta` it lists to the
-GitHub release `v<version>`. Publishing is the user's call. The app checks
+the DMG, `appcast.xml`, the update zip, any `.delta` it lists, `desktop.json`
+and `NanyinDesktop-<version>.zip` to the GitHub release `v<version>`. Publishing is the user's call. The app checks
 `releases/latest/download/appcast.xml`; Debug builds never check. Notarizing
 uses the notarytool profile `notarization`; Sparkle's EdDSA key lives in the
 login Keychain under account `nanyin` (public half in `Info.plist`). Keep
