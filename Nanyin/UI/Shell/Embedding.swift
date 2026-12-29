@@ -15,6 +15,8 @@ final class Embedding {
 
     /// Whether that window is the front one. The real window cannot tell.
     var isActive = false
+    /// What the host's own windows are made of.
+    var metal = Metal()
     @ObservationIgnored weak var view: NSView?
     @ObservationIgnored private(set) var sheet: Sheet?
     @ObservationIgnored var onSheet: () -> Void = {}

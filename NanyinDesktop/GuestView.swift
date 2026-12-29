@@ -57,6 +57,7 @@ private struct GuestContent<Content: View>: View {
             .environment(app)
             .environment(embedding)
             .environment(\.appearsActive, embedding.isActive)
+            .environment(\.metal, embedding.metal)
             .environment(\.colorScheme, .dark)
     }
 }

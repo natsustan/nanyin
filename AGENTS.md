@@ -50,8 +50,10 @@ The process belongs to the host:
   sheet in Nanyin.app and one inside `GuestView` there, and close it with `closeSheet` instead of `dismiss`. The settings
   are such a sheet too, because there is no settings scene.
 - It has its own sign-in, Connect device and caches. `SpotifySeat` keeps it from using Spotify together with Nanyin.app.
+- `PlaybackMenu` is the Playback menu for the host's menu bar, because there are no SwiftUI commands. Keep it in step with
+  `NanyinApp`. Quitting Nanyin there only pauses the music, since loaded code stays; closing its window lets it go on.
+- `Metal` is what the toolbar and the bars above lists are made of, and follows the host's theme. The charcoal does not.
 - Debug builds only show the demo there.
-
 - What can be made again belongs in `~/Library/Caches/<bundle id>`: Lody X deletes that folder when Nanyin is uninstalled, and
   nothing else.
 - Lody X's App Store reads `releases/latest/download/desktop.json`, so every release needs that file and the archive it names.
