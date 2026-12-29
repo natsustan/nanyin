@@ -159,16 +159,7 @@ struct Sidebar: View {
         } action: { maxHeight in
             maxArtworkHeight = maxHeight
         }
-        .alert(
-            "Delete “\(deleting?.name ?? "")”?",
-            isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
-            presenting: deleting
-        ) { playlist in
-            Button("Delete", role: .destructive) { remove(playlist) }
-            Button("Cancel", role: .cancel) {}
-        } message: { _ in
-            Text("It is removed from your library. Spotify keeps it for 90 days, so it can be restored from your account page.")
-        }
+        .confirmsDeletion(of: $deleting, delete: remove)
     }
 
     @State private var deleting: Playlist?
@@ -312,6 +303,7 @@ struct Sidebar: View {
 private struct SidebarHeaderBar: View {
     @Environment(AppModel.self) private var app
     @Environment(\.openSettings) private var openSettings
+    @Environment(Embedding.self) private var embedding: Embedding?
 
     var body: some View {
         MetalSubBar {
@@ -328,7 +320,10 @@ private struct SidebarHeaderBar: View {
                 Divider()
                 Button("New Playlist") { app.library.begin(.new) }
                     .disabled(!app.library.canEditPlaylists)
-                Button("Settings…") { openSettings() }
+                Button("Settings…") {
+                    // The settings scene belongs to Nanyin.app.
+                    if embedding == nil { openSettings() } else { app.showSettings = true }
+                }
                 Divider()
                 Button("Sign Out") { Task { await app.signOut() } }
             } label: {

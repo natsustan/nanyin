@@ -26,6 +26,8 @@ final class AppModel {
     let outputs: AudioOutputs
     /// The credits sheet on the main window, while open.
     var credits: TrackCredits?
+    /// The settings on the main window, where they have no window of their own.
+    var showSettings = false
     /// Whether the right-hand synced lyrics pane is open.
     var showLyrics = false
     /// Shown once right after Web API sign-in on a Premium account that has no
@@ -286,6 +288,7 @@ final class AppModel {
         languageChangeTask?.cancel()
         languageChangeTask = nil
         credits = nil
+        showSettings = false
         showLyrics = false
         showPlaybackOnboarding = false
         connect.reset()

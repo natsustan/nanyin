@@ -45,6 +45,9 @@ The process belongs to the host:
 - `Embedding` in the environment means that the host draws the title bar and that the real window is not ours.
   Whether our window is in front comes from there as well (`appearsActive` is set from it).
 - No notifications, no `URLCache.shared` (use `URLCache.nanyin`), no event monitor that acts while another window is in front.
+- Sheets and alerts of SwiftUI attach to the real window and block the whole desktop. Use `windowSheet`, which is a real
+  sheet in Nanyin.app and one inside `GuestView` there, and close it with `closeSheet` instead of `dismiss`. The settings
+  are such a sheet too, because there is no settings scene.
 - Debug builds only show the demo there.
 
 `NANYIN_SCHEME=NanyinDesktop script/build.sh` builds it.

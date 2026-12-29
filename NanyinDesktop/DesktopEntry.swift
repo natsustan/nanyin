@@ -1,5 +1,4 @@
 import AppKit
-import SwiftUI
 
 /// What Lody X asks of an app that it loads. Lody X declares the same protocol;
 /// the Objective-C runtime matches them by name, so neither needs the other to
@@ -36,7 +35,7 @@ final class DesktopEntry: NSObject, LodyDesktopApp {
     }
 
     func makeView() -> NSView {
-        let view = GuestView(embedding: embedding, content: Root(app: app, embedding: embedding))
+        let view = GuestView(app: app, embedding: embedding)
         embedding.view = view
         return view
     }
@@ -53,41 +52,4 @@ final class DesktopEntry: NSObject, LodyDesktopApp {
     }
 
     func terminate() { app.prepareForTermination() }
-}
-
-private struct Root: View {
-    let app: AppModel
-    let embedding: Embedding
-
-    var body: some View {
-        MainWindow()
-            .environment(app)
-            .environment(embedding)
-            .environment(\.appearsActive, embedding.isActive)
-            .environment(\.colorScheme, .dark)
-    }
-}
-
-/// Keeps SwiftUI's hands off the host's window: no size limits, no safe area,
-/// and no shortcuts while another window is in front.
-private final class GuestView: NSView {
-    private let embedding: Embedding
-
-    init(embedding: Embedding, content: Root) {
-        self.embedding = embedding
-        super.init(frame: NSRect(x: 0, y: 0, width: 1000, height: 640))
-        appearance = NSAppearance(named: .darkAqua)
-        let hosting = NSHostingView(rootView: content)
-        hosting.sizingOptions = []
-        hosting.safeAreaRegions = []
-        hosting.frame = bounds
-        hosting.autoresizingMask = [.width, .height]
-        addSubview(hosting)
-    }
-
-    @available(*, unavailable) required init?(coder: NSCoder) { nil }
-
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        embedding.isActive && super.performKeyEquivalent(with: event)
-    }
 }

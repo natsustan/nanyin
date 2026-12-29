@@ -48,7 +48,8 @@ struct MainWindow: View {
         .preferredColorScheme(embedding == nil ? .dark : nil)
         .onAppear { spaceKey.install(for: embedding) { if app.showsLibrary { app.player.togglePlayPause() } } }
         .onDisappear { spaceKey.remove() }
-        .sheet(item: Bindable(app).credits) { CreditsSheet(credits: $0) }
+        .windowSheet(item: Bindable(app).credits) { CreditsSheet(credits: $0) }
+        .windowSheet(isPresented: Bindable(app).showSettings) { SettingsSheet() }
     }
 
     /// Live while dragging; saved when the drag ends.
