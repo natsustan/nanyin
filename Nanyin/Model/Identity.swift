@@ -18,6 +18,15 @@ extension UserDefaults {
         : Bundle.nanyin.bundleIdentifier.flatMap(UserDefaults.init(suiteName:)) ?? .standard
 }
 
+extension URLCache {
+    /// Covers and Web API answers. As a guest, `shared` is the host's, which
+    /// keeps its own things there, and memory is shared with it too.
+    static let nanyin: URLCache = Bundle.isStandalone ? .shared : URLCache(
+        memoryCapacity: 16 << 20,
+        diskCapacity: 256 << 20,
+        directory: .cachesDirectory.appending(path: Bundle.nanyin.bundleIdentifier ?? "com.cosmoss.nanyin.desktop"))
+}
+
 /// Detects an already-running copy of Nanyin with the same bundle identifier so
 /// two processes never hold two Spotify Connect sessions for the same device ID.
 enum AppInstance {

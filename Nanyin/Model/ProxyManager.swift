@@ -18,7 +18,7 @@ final class ProxyManager {
     private(set) var appliedSettings: ProxySettings
     private(set) var appliedPassword: String
 
-    let transport = HTTPTransport()
+    let transport = HTTPTransport(cache: .nanyin)
     /// Called when the playback proxy URL changes so `PlaybackSession` can
     /// pick up the new route.
     var onPlaybackProxyChanged: (String?) -> Void = { _ in }

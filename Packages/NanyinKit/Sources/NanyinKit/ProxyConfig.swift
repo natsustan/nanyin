@@ -107,9 +107,9 @@ public struct ProxySettings: Codable, Sendable, Equatable {
     }
 
     /// Builds a `URLSession` honouring these proxy settings.
-    public func makeURLSession(password: String = "") throws -> URLSession {
+    public func makeURLSession(password: String = "", cache: URLCache = .shared) throws -> URLSession {
         let config = URLSessionConfiguration.default
-        config.urlCache = URLCache.shared
+        config.urlCache = cache
         switch mode {
         case .system:
             break
@@ -167,8 +167,11 @@ public final class HTTPTransport: @unchecked Sendable {
     private let lock = NSLock()
     private var state: Result<URLSession, ProxyError>
     private var ownsSession: Bool
+    private let cache: URLCache
 
-    public init(session: URLSession = .shared) {
+    /// `cache` is for the sessions that `apply` makes.
+    public init(session: URLSession = .shared, cache: URLCache = .shared) {
+        self.cache = cache
         self.state = .success(session)
         self.ownsSession = false
     }
@@ -189,7 +192,7 @@ public final class HTTPTransport: @unchecked Sendable {
         blockOnFailure: Bool = false
     ) throws {
         do {
-            let session = try settings.makeURLSession(password: password)
+            let session = try settings.makeURLSession(password: password, cache: cache)
             let previous: URLSession? = lock.withLock {
                 let old = ownsSession ? (try? state.get()) : nil
                 state = .success(session)

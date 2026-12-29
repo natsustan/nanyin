@@ -44,7 +44,7 @@ The process belongs to the host:
 - Use `Bundle.nanyin` and `UserDefaults.nanyin`, never `Bundle.main` and `UserDefaults.standard`.
 - `Embedding` in the environment means that the host draws the title bar and that the real window is not ours.
   Whether our window is in front comes from there as well (`appearsActive` is set from it).
-- No notifications, no `URLCache.shared`, no event monitor that acts while another window is in front.
+- No notifications, no `URLCache.shared` (use `URLCache.nanyin`), no event monitor that acts while another window is in front.
 - Debug builds only show the demo there.
 
 `NANYIN_SCHEME=NanyinDesktop script/build.sh` builds it.

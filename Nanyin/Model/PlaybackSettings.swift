@@ -153,7 +153,7 @@ final class PlaybackSettings {
         cacheStatusMessage = nil
         cacheStatusIsError = false
         let dir = Self.audioCacheDirectory
-        URLCache.shared.removeAllCachedResponses()
+        URLCache.nanyin.removeAllCachedResponses()
         ImageLoader.shared.clearMemoryCache()
         onCacheCleared()
         cacheTask = Task {

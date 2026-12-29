@@ -102,7 +102,7 @@ final class AppModel {
         settings.onMetadataLanguageChanged = { [weak self] in
             guard let self else { return }
             let header = self.settings.effectiveAcceptLanguage
-            URLCache.shared.removeAllCachedResponses()
+            URLCache.nanyin.removeAllCachedResponses()
             self.player.clearDisplayHints()
             self.languageChangeTask?.cancel()
             self.languageChangeTask = Task { [weak self] in
