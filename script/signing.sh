@@ -10,6 +10,13 @@
 # NANYIN_DEVELOPMENT_TEAM and NANYIN_CODE_SIGN_IDENTITY explicitly.
 if [[ "${NANYIN_CONFIGURATION:-Debug}" == "Release" ]]; then
     NANYIN_IDENTITY_KIND="Developer ID Application"
+    # Our releases, valid until January 2028. By hash, because the Keychain has
+    # several certificates with the same name. Other Macs go on below.
+    if [[ -z "${NANYIN_DEVELOPMENT_TEAM:-}${NANYIN_CODE_SIGN_IDENTITY:-}" ]] &&
+        [[ "$(security find-identity -p codesigning -v)" == *723C092978EA075A2A406A3439B858332F79AB46* ]]; then
+        NANYIN_DEVELOPMENT_TEAM=V6GTS74AND
+        NANYIN_CODE_SIGN_IDENTITY=723C092978EA075A2A406A3439B858332F79AB46
+    fi
 else
     NANYIN_IDENTITY_KIND="Apple Development"
 fi
