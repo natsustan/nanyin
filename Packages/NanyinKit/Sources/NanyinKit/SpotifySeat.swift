@@ -24,8 +24,9 @@ final class ProcessLock {
         let opened = open(url.path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
         guard opened >= 0 else { return true }
         guard flock(opened, LOCK_EX | LOCK_NB) == 0 else {
+            let isTaken = errno == EWOULDBLOCK
             close(opened)
-            return false
+            return !isTaken
         }
         file = opened
         let owner = Array("\(getpid())\n".utf8)
@@ -83,6 +84,7 @@ public final class SpotifySeat {
     @ObservationIgnored private let describe: @MainActor (pid_t) -> Holder?
     @ObservationIgnored private let quit: @MainActor (pid_t) -> Void
     @ObservationIgnored private let patience: Duration
+    @ObservationIgnored private var hasLeft = false
     @ObservationIgnored private nonisolated(unsafe) var observer: (any NSObjectProtocol)?
 
     /// - Parameters:
@@ -114,15 +116,27 @@ public final class SpotifySeat {
 
     public var isOurs: Bool { holder == nil }
 
+    /// Gives up the place for good, for a copy that ends before its process does.
+    public func leave() {
+        hasLeft = true
+        observer.map(DistributedNotificationCenter.default().removeObserver)
+        observer = nil
+        guard isOurs else { return }
+        holder = Holder(pid: 0, name: nil, isNanyin: false)
+        onLost()
+        lock.release()
+    }
+
     /// Only on a click: it ends what plays elsewhere.
     public func takeOver() async {
-        guard !isOurs, !isTakingOver else { return }
+        guard !isOurs, !isTakingOver, !hasLeft else { return }
         isTakingOver = true
         problem = nil
         defer { isTakingOver = false }
         let deadline = ContinuousClock.now + patience
         var asked: Set<pid_t> = []
         while !take() {
+            guard !hasLeft else { return }
             guard ContinuousClock.now < deadline, !Task.isCancelled else {
                 problem = "\(holder?.name ?? "The other app") is still using Spotify. Quit it, then try again."
                 return
@@ -144,6 +158,7 @@ public final class SpotifySeat {
 
     @discardableResult
     private func take() -> Bool {
+        if hasLeft { return false }
         if let other = others().first {
             holder = other
         } else if lock.acquire() {

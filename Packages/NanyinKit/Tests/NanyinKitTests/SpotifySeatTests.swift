@@ -30,6 +30,16 @@ import Testing
         #expect(!first.acquire())
     }
 
+    /// Some network disks have no locks. Nobody else is to blame for that.
+    @Test func aDiskWithoutLocksIsNoReasonToRefuse() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appending(path: "a.lock")
+        // A pipe is a file that cannot be locked either.
+        #expect(mkfifo(url.path, 0o600) == 0)
+        #expect(ProcessLock(url: url).acquire())
+    }
+
     /// Lody's server goes on after its host has quit.
     @Test func aHelperDoesNotKeepTheLock() throws {
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -93,6 +103,22 @@ import Testing
         #expect(!guest.isOurs && !gained && !guest.isTakingOver)
         #expect(asked == 1)
         #expect(guest.problem?.contains("Nanyin") == true)
+    }
+
+    /// Uninstalled in Lody X, whose process goes on.
+    @Test func whoLeavesFreesThePlaceForGood() async {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var lost = 0
+        let guest = seat(), app = seat(quit: { _ in Issue.record("nobody is there") })
+        guest.onLost = { lost += 1 }
+        guest.onGained = { Issue.record("it has left") }
+        guest.leave()
+        guest.leave()
+        #expect(lost == 1 && !guest.isOurs)
+        await app.takeOver()
+        #expect(app.isOurs)
+        await guest.takeOver()
+        #expect(app.isOurs && !guest.isOurs)
     }
 
     @Test func aFreePlaceIsTakenWithoutAskingAnyone() async {
