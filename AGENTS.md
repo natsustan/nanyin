@@ -13,6 +13,7 @@ era). Swift/SwiftUI app, librespot (Rust) for playback.
 | `Nanyin/Model/` | `@Observable` models: `Account`, `PlaybackSession`, `Player`, `Library`, `Navigator`, `TrackList`, wired in `AppModel`. |
 | `Nanyin/Scripting/` | AppleScript: `Resources/Nanyin.sdef` (terms follow Spotify for Mac's dictionary) and its Cocoa Scripting handlers, which call the same `Player`/`Stars` methods as the UI. |
 | `Nanyin/UI/` | `Chrome/` (Aqua window parts), `Shell/` (window, toolbar, sidebar, player bar), `Tracks/` (the NSTableView track table), `Pages/`. |
+| `NanyinDesktop/` | Nanyin as an app inside [Lody X](https://github.com/natsustan/lody-osx-app): a bundle with the same models and views, loaded into Lody X's process. |
 | `research-repos/` | Git-ignored reference checkouts (spotifast, librespot). |
 
 ## Toolchain and commands
@@ -33,6 +34,20 @@ The core logs to stderr and to `~/Library/Logs/<app name>/core.log`
 `RUST_LOG` overrides the default filter.
 
 Never edit `Nanyin.xcodeproj` by hand; it is generated and git-ignored.
+
+## Inside Lody X
+
+`NanyinDesktop` leaves out `NanyinApp`, `AppDelegate`, `Scripting` and Sparkle. `DesktopEntry` answers to the protocol
+`LodyDesktopApp`, which Lody X declares too; raise `LodyDesktopInterface` in its Info.plist with every change.
+The process belongs to the host:
+
+- Use `Bundle.nanyin` and `UserDefaults.nanyin`, never `Bundle.main` and `UserDefaults.standard`.
+- `Embedding` in the environment means that the host draws the title bar and that the real window is not ours.
+  Whether our window is in front comes from there as well (`appearsActive` is set from it).
+- No notifications, no `URLCache.shared`, no event monitor that acts while another window is in front.
+- Debug builds only show the demo there.
+
+`NANYIN_SCHEME=NanyinDesktop script/build.sh` builds it.
 
 ## Releases
 
