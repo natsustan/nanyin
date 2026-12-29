@@ -531,7 +531,7 @@ private struct NowPlayingCover: View {
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 5)
-                .background(Theme.subBar(active: appearsActive))
+                .background(MetalSurface(surface: \.subBar))
                 .hairline(.top, Theme.subBarHighlight)
                 .padding(.top, 1)
                 .hairline(.top, Theme.divider)

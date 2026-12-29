@@ -8,6 +8,7 @@ struct MainToolbar: View {
     @Environment(AppModel.self) private var app
     @Environment(Embedding.self) private var embedding: Embedding?
     @Environment(\.appearsActive) private var appearsActive
+    @Environment(\.metal) private var metal
     @State private var query = ""
     @State private var debounce: Task<Void, Never>?
 
@@ -56,9 +57,9 @@ struct MainToolbar: View {
             .padding(.bottom, 1)
         }
         .frame(height: embedding == nil ? Self.height : Self.embeddedHeight)
-        .background(Theme.metal(active: appearsActive))
+        .background(MetalSurface(surface: \.toolbar, isTextured: true))
         .hairline(.top, .white.opacity(0.7))
-        .hairline(.bottom, Theme.metalEdge)
+        .hairline(.bottom, Color(nsColor: metal.edge))
         .onChange(of: showFull) { _, visible in
             if !visible {
                 debounce?.cancel()

@@ -32,15 +32,9 @@ enum Theme {
     static let artworkButtonEdge = hex(0xFFFFFF, 0.35)
     static let artworkButtonGlyph = hex(0xFFFFFF)
 
-    // Metal (title bar, unified toolbar, buttons on it)
+    // Text on metal (`Metal` has the surfaces)
     static let metalText = hex(0x262626)
     static let metalSecondaryText = hex(0x525252)
-    static let metalEdge = hex(0x4E4E4E)
-    static func metal(active: Bool) -> LinearGradient {
-        LinearGradient(
-            colors: active ? [hex(0xDCDCDC), hex(0xA9A9A9)] : [hex(0xEDEDED), hex(0xD3D3D3)],
-            startPoint: .top, endPoint: .bottom)
-    }
 
     // Sub-bar (the 24-pt brushed metal header shared by the sidebar, What's New tabs, and lyrics pane)
     static let subBarHeight: CGFloat = 24
@@ -55,11 +49,6 @@ enum Theme {
         colors: [hex(0x323232), hex(0x2A2A2A)],
         startPoint: .top, endPoint: .bottom)
     static let subBarActiveTabHighlight = hex(0x3E3E3E)
-    static func subBar(active: Bool) -> LinearGradient {
-        LinearGradient(
-            colors: active ? [hex(0xC9C9C9), hex(0x9E9E9E)] : [hex(0xDEDEDE), hex(0xC6C6C6)],
-            startPoint: .top, endPoint: .bottom)
-    }
 
     // Compact metallic pill button (e.g. "More" on dark charcoal pages)
     static let pillTop = hex(0xEDEDED)
